@@ -1,0 +1,39 @@
+/* What antd has no prop for. Everything else is antd components, props or `style`. */
+* { box-sizing: border-box; }
+body { margin: 0; }
+
+.card-link { display: block; margin: 10px; }
+.entity-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  transition: transform 0.3s, box-shadow 0.3s;
+}
+.entity-card:hover {
+  transform: translateY(-10px);
+  box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+}
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card-grid {
+  display: grid;
+  width: 100%;
+  max-width: 1350px;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+@media (min-width: 640px) { .card-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1024px) { .card-grid { grid-template-columns: repeat(4, 1fr); } }
+
+.landing { padding: 0 16px; }
+@media (min-width: 1024px) { .landing { padding: 0 133px; } }
+
+.page { max-width: 768px; margin: 0 auto; padding: 32px; }

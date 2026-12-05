@@ -20,8 +20,8 @@ const kb = n => `${(n / 1024).toFixed(1)} KB`;
 const gz = paths => paths.reduce((sum, p) => sum + gzipSync(readFileSync(p)).length, 0);
 const lines = paths => paths.reduce((sum, p) => sum + readFileSync(p, "utf8").split("\n").filter(l => l.trim()).length, 0);
 
-console.log("| Variant | JS (gzip) | CSS (gzip) | App code (lines) | UI kit code (lines) | Direct deps |");
-console.log("| --- | --- | --- | --- | --- | --- |");
+console.log("| Variant | JS (gzip) | CSS (gzip) | JS + CSS (gzip) | App code (lines) | UI kit code (lines) | Direct deps |");
+console.log("| --- | --- | --- | --- | --- | --- | --- |");
 for (const v of variants) {
   const dir = join(root, v);
   const assets = join(dir, "dist", "assets");
@@ -31,8 +31,10 @@ for (const v of variants) {
   const app = src.filter(p => !ui.includes(p));
   const deps = Object.keys(pkg.dependencies ?? {}).filter(d => d !== "@exp/shared").length;
   const dev = Object.keys(pkg.devDependencies ?? {}).length;
+  const js = gz(files(assets, p => p.endsWith(".js")));
+  const css = gz(files(assets, p => p.endsWith(".css")));
   console.log(
-    `| ${v} | ${kb(gz(files(assets, p => p.endsWith(".js"))))} | ${kb(gz(files(assets, p => p.endsWith(".css"))))} | ${lines(app)} | ${lines(ui)} | ${deps} + ${dev} dev |`
+    `| ${v} | ${kb(js)} | ${kb(css)} | ${kb(js + css)} | ${lines(app)} | ${lines(ui)} | ${deps} + ${dev} dev |`
   );
 }
 const shared = files(join(root, "shared", "src"), p => p.endsWith(".ts"));

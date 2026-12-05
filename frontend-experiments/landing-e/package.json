@@ -1,0 +1,27 @@
+{
+  "name": "landing-e",
+  "private": true,
+  "type": "module",
+  "description": "Variant E: React + antd alone (no Tailwind) + React Router (no TanStack Query)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4175",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6",
+    "@exp/shared": "*",
+    "antd": "^6",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-router": "^8"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6",
+    "typescript": "^7",
+    "vite": "^8"
+  }
+}
