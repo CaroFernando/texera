@@ -40,6 +40,8 @@ const tabPath = (t: HubTab) => (t.type ? paths.hubResults(t.type) : paths.home);
 
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
+  // Below md the sider hides completely, like F's offcanvas sidebar on mobile.
+  const [mobile, setMobile] = useState(false);
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { data: settings } = useData(shellQueries.publicSettings());
@@ -78,8 +80,10 @@ export function AppShell() {
         collapsible
         collapsed={collapsed}
         onCollapse={setCollapsed}
+        breakpoint="md"
+        onBreakpoint={setMobile}
         width={SIDER_WIDTH}
-        collapsedWidth={SIDER_COLLAPSED_WIDTH}>
+        collapsedWidth={mobile ? 0 : SIDER_COLLAPSED_WIDTH}>
         <Flex align="center" justify="center" style={{ height: NAV_HEIGHT }}>
           {collapsed ? (
             <img alt="mini-logo" src={shell.miniLogo} style={{ width: 32, height: 32, objectFit: "contain" }} />
