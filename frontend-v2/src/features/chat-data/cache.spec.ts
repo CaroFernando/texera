@@ -352,3 +352,161 @@ describe("reply stats race", () => {
     expect(channelMessages()[0]!.replyCount).toBe(2);
   });
 });
+
+describe("message.delta", () => {
+  const delta = (messageId: string, textDelta: string) =>
+    applyFrame(qc, { type: "message.delta", topic: "chat:c1", chatId: "c1", messageId, textDelta });
+  const streaming = (overrides: Partial<Message> & { id: string }) =>
+    makeMessage({
+      chatId: "c1",
+      author: { kind: "agent", handle: "texera", name: "Texera" },
+      agent: { turnId: "t1", status: "streaming", steps: [] },
+      parts: [{ type: "text", text: "Hel" }],
+      ...overrides,
+    });
+
+  it("appends to the existing text part", () => {
+    qc.setQueryData(queryKeys.channel("c1"), channel([[streaming({ id: "a1" })]]));
+    delta("a1", "lo");
+    delta("a1", "!");
+    expect(channelMessages()[0]!.parts).toEqual([{ type: "text", text: "Hello!" }]);
+  });
+
+  it("appends to the last text part when there are several", () => {
+    const op = { type: "operatorRef" as const, operatorId: "op", label: "Filter" };
+    qc.setQueryData(
+      queryKeys.channel("c1"),
+      channel([[streaming({ id: "a1", parts: [{ type: "text", text: "a" }, op, { type: "text", text: "b" }] })]]),
+    );
+    delta("a1", "c");
+    expect(channelMessages()[0]!.parts).toEqual([{ type: "text", text: "a" }, op, { type: "text", text: "bc" }]);
+  });
+
+  it("adds a text part when the message has none", () => {
+    const op = { type: "operatorRef" as const, operatorId: "op", label: "Filter" };
+    qc.setQueryData(queryKeys.channel("c1"), channel([[streaming({ id: "a1", parts: [op] })]]));
+    delta("a1", "Hi");
+    expect(channelMessages()[0]!.parts).toEqual([op, { type: "text", text: "Hi" }]);
+  });
+
+  it("updates every cached copy: channel, thread root and comments", () => {
+    const root = streaming({ id: "a1", anchor: { operatorId: "op", label: "Filter" } });
+    qc.setQueryData(queryKeys.channel("c1"), channel([[root]]));
+    qc.setQueryData(queryKeys.thread("a1"), { root, replies: [] });
+    qc.setQueryData<Message[]>(queryKeys.comments("c1"), [root]);
+
+    delta("a1", "lo");
+
+    expect(channelMessages()[0]!.parts).toEqual([{ type: "text", text: "Hello" }]);
+    expect(qc.getQueryData<{ root: Message }>(queryKeys.thread("a1"))!.root.parts).toEqual([
+      { type: "text", text: "Hello" },
+    ]);
+    expect(qc.getQueryData<Message[]>(queryKeys.comments("c1"))![0]!.parts).toEqual([{ type: "text", text: "Hello" }]);
+  });
+
+  it("updates a streamed thread reply in the thread cache", () => {
+    const root = makeMessage({ id: "r1" });
+    qc.setQueryData(queryKeys.thread("r1"), { root, replies: [streaming({ id: "a2", threadRootId: "r1" })] });
+    delta("a2", "!");
+    expect(qc.getQueryData<{ replies: Message[] }>(queryKeys.thread("r1"))!.replies[0]!.parts).toEqual([
+      { type: "text", text: "Hel!" },
+    ]);
+  });
+
+  it("ignores deltas for unknown messages", () => {
+    qc.setQueryData(queryKeys.channel("c1"), channel([[streaming({ id: "a1" })]]));
+    expect(() => delta("nope", "x")).not.toThrow();
+    expect(channelMessages().map(m => m.parts)).toEqual([[{ type: "text", text: "Hel" }]]);
+  });
+
+  it("ignores deltas for finished, failed or deleted messages", () => {
+    qc.setQueryData(
+      queryKeys.channel("c1"),
+      channel([
+        [
+          streaming({ id: "done", agent: { turnId: "t1", status: "done", steps: [] } }),
+          streaming({ id: "gone", deletedAt: "2026-01-02T00:00:00.000Z", parts: [] }),
+        ],
+      ]),
+    );
+    delta("done", "late");
+    delta("gone", "late");
+    expect(channelMessages().map(m => m.parts)).toEqual([[{ type: "text", text: "Hel" }], []]);
+  });
+
+  it("a final message.updated replaces the streamed text", () => {
+    qc.setQueryData(queryKeys.channel("c1"), channel([[streaming({ id: "a1" })]]));
+    delta("a1", "partial");
+    applyFrame(qc, {
+      type: "message.updated",
+      topic: "chat:c1",
+      message: streaming({
+        id: "a1",
+        parts: [{ type: "text", text: "Final answer" }],
+        agent: {
+          turnId: "t1",
+          status: "done",
+          steps: [{ id: "s1", kind: "tool", label: "Read Filter", state: "done" }],
+        },
+      }),
+    });
+    expect(channelMessages()[0]).toMatchObject({
+      parts: [{ type: "text", text: "Final answer" }],
+      agent: { status: "done", steps: [{ id: "s1" }] },
+    });
+    // Later deltas for the finished turn do not touch the final text.
+    delta("a1", " more");
+    expect(channelMessages()[0]!.parts).toEqual([{ type: "text", text: "Final answer" }]);
+  });
+});
+
+describe("message.updated during streaming", () => {
+  it("keeps streamed text on a mid-turn update with empty parts, takes new steps, and a final update replaces all", () => {
+    const streamingMessage = makeMessage({
+      id: "a1",
+      chatId: "c1",
+      author: { kind: "agent", handle: "texera", name: "Texera" },
+      agent: { turnId: "t1", status: "streaming", steps: [] },
+      parts: [{ type: "text", text: "Hel" }],
+    });
+    qc.setQueryData(queryKeys.channel("c1"), channel([[streamingMessage]]));
+    applyFrame(qc, { type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1", textDelta: "lo" });
+
+    const midTurn = makeMessage({
+      id: "a1",
+      chatId: "c1",
+      author: { kind: "agent", handle: "texera", name: "Texera" },
+      agent: {
+        turnId: "t1",
+        status: "working",
+        steps: [{ id: "s1", kind: "tool", label: "Read Filter", state: "running" }],
+      },
+      parts: [],
+      reactions: [{ emoji: "👍", uids: [2] }],
+    });
+    applyFrame(qc, { type: "message.updated", topic: "chat:c1", message: midTurn });
+    expect(channelMessages()[0]).toMatchObject({
+      parts: [{ type: "text", text: "Hello" }],
+      agent: { status: "working", steps: [{ id: "s1", state: "running" }] },
+      reactions: [{ emoji: "👍", uids: [2] }],
+    });
+
+    const final = makeMessage({
+      id: "a1",
+      chatId: "c1",
+      author: { kind: "agent", handle: "texera", name: "Texera" },
+      agent: {
+        turnId: "t1",
+        status: "done",
+        steps: [{ id: "s1", kind: "tool", label: "Read Filter", state: "done" }],
+      },
+      parts: [{ type: "text", text: "Final answer" }],
+    });
+    applyFrame(qc, { type: "message.updated", topic: "chat:c1", message: final });
+    expect(channelMessages()[0]).toMatchObject({
+      parts: [{ type: "text", text: "Final answer" }],
+      agent: { status: "done", steps: [{ state: "done" }] },
+      reactions: [],
+    });
+  });
+});

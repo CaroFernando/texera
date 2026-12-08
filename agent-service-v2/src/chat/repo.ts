@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import type { Part, Reaction } from "@texera-v2/protocol";
+import type { AgentMeta, Part, Reaction } from "@texera-v2/protocol";
 import type { createDb } from "../db/client";
 import { chat, chatMember, chatWorkflow, message, messageReaction } from "../db/schema";
 
@@ -33,6 +33,8 @@ export interface MessageRow {
   anchorLabel: string | null;
   alsoToChannel: boolean;
   context: { selection?: string[] } | null;
+  /** Agent replies only. */
+  agentMeta: AgentMeta | null;
   createdAt: Date;
   editedAt: Date | null;
   deletedAt: Date | null;
@@ -51,6 +53,7 @@ export interface NewMessage {
   anchorLabel: string | null;
   alsoToChannel: boolean;
   context: { selection?: string[] } | null;
+  agentMeta?: AgentMeta | null;
   createdAt: Date;
 }
 
@@ -83,6 +86,8 @@ export interface ChatRepo {
   getChat(id: string): Promise<ChatRow | null>;
   /** Throws ChatConflict on a title clash. `archivedAt: null` un-archives. */
   updateChat(id: string, patch: { title?: string; archivedAt?: Date | null }): Promise<ChatRow>;
+  /** Replaces the parts (when given) and the agent metadata of an agent reply. */
+  updateAgentMessage(id: string, patch: { parts?: Part[]; agentMeta: AgentMeta }): Promise<MessageRow>;
   /** Idempotent on (chatId, clientMessageId): returns the existing row with created=false. */
   insertMessage(input: NewMessage): Promise<{ message: MessageRow; created: boolean }>;
   getMessage(id: string): Promise<MessageRow | null>;
@@ -155,6 +160,7 @@ function toMessageRow(row: typeof message.$inferSelect): MessageRow {
     anchorLabel: row.anchorLabel,
     alsoToChannel: row.alsoToChannel,
     context: (row.context as MessageRow["context"]) ?? null,
+    agentMeta: (row.agentMeta as AgentMeta | null) ?? null,
     createdAt: row.createdAt,
     editedAt: row.editedAt,
     deletedAt: row.deletedAt,
@@ -278,6 +284,7 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
           anchorLabel: input.anchorLabel,
           alsoToChannel: input.alsoToChannel,
           context: input.context,
+          agentMeta: input.agentMeta ?? null,
           createdAt: input.createdAt,
         })
         .onConflictDoNothing({ target: [message.chatId, message.clientMessageId] })
@@ -291,6 +298,14 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
         .limit(1);
       if (!existing) throw new Error("message conflict without an existing row");
       return { message: toMessageRow(existing), created: false };
+    },
+
+    async updateAgentMessage(id, patch) {
+      const set: Partial<typeof message.$inferInsert> = { agentMeta: patch.agentMeta };
+      if (patch.parts !== undefined) set.parts = patch.parts;
+      const [row] = await db.update(message).set(set).where(eq(message.id, id)).returning();
+      if (!row) throw new Error(`message ${id} not found`);
+      return toMessageRow(row);
     },
 
     async getMessage(id) {
@@ -488,9 +503,23 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
         const existing = messages.find(m => m.chatId === input.chatId && m.clientMessageId === input.clientMessageId);
         if (existing) return { message: cloneMsg(existing), created: false };
       }
-      const row: MessageRow = { ...input, id: nextId(), editedAt: null, deletedAt: null };
+      const row: MessageRow = {
+        ...input,
+        agentMeta: input.agentMeta ?? null,
+        id: nextId(),
+        editedAt: null,
+        deletedAt: null,
+      };
       messages.push(row);
       return { message: cloneMsg(row), created: true };
+    },
+
+    async updateAgentMessage(id, patch) {
+      const row = messages.find(m => m.id === id);
+      if (!row) throw new Error(`message ${id} not found`);
+      if (patch.parts !== undefined) row.parts = structuredClone(patch.parts);
+      row.agentMeta = structuredClone(patch.agentMeta);
+      return cloneMsg(row);
     },
 
     async getMessage(id) {

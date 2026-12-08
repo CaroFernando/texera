@@ -49,7 +49,18 @@ const proxy: Record<string, ProxyOptions> = {
 };
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      // The shared protocol package lives outside this project root, so Vite does not watch it by default:
+      // without this, protocol changes keep being served stale until a restart.
+      name: "watch-protocol",
+      configureServer(server) {
+        server.watcher.add(path.resolve(__dirname, "../agent-service-v2/protocol/src"));
+      },
+    },
+  ],
   resolve: {
     alias: { "@": path.resolve(__dirname, "src") },
     // @texera-v2/protocol is a file: link to ../agent-service-v2/protocol; resolve its zod from here.

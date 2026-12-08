@@ -35,6 +35,40 @@ export type MessageAuthor = z.infer<typeof MessageAuthorSchema>;
 export const ReactionSchema = z.object({ emoji: z.string().min(1).max(16), uids: z.array(z.number().int()) });
 export type Reaction = z.infer<typeof ReactionSchema>;
 
+/** What an agent did during a turn, shown as a collapsible "Worked through N steps" (Claude-style). */
+export const AgentStepSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["tool", "note"]),
+  /** Human-readable, e.g. "Read Filter's properties". */
+  label: z.string(),
+  toolName: z.string().optional(),
+  /** Operators the step looked at (hover highlights them on the canvas). */
+  operatorIds: z.array(z.string()).optional(),
+  state: z.enum(["running", "done", "error"]),
+});
+export type AgentStep = z.infer<typeof AgentStepSchema>;
+
+export const AgentTurnStatusSchema = z.enum([
+  "queued",
+  "thinking",
+  "working",
+  "streaming",
+  "done",
+  "failed",
+  "cancelled",
+]);
+export type AgentTurnStatus = z.infer<typeof AgentTurnStatusSchema>;
+
+/** Present on messages written by an agent. */
+export const AgentMetaSchema = z.object({
+  turnId: z.string(),
+  status: AgentTurnStatusSchema,
+  steps: z.array(AgentStepSchema),
+  model: z.string().optional(),
+  error: z.string().optional(),
+});
+export type AgentMeta = z.infer<typeof AgentMetaSchema>;
+
 export const MessageSchema = z.object({
   id: z.string(),
   chatId: z.string(),
@@ -56,8 +90,14 @@ export const MessageSchema = z.object({
   createdAt: z.string(),
   editedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
+  /** Agent replies only: turn status, steps, error. */
+  agent: AgentMetaSchema.nullable().optional(),
 });
 export type Message = z.infer<typeof MessageSchema>;
+
+/** Agent handles that can be mentioned; M4 ships the global @texera profile. */
+export const isAgentActive = (status: AgentTurnStatus | undefined) =>
+  status === "queued" || status === "thinking" || status === "working" || status === "streaming";
 
 export const ChatSchema = z.object({
   id: z.string(),
@@ -117,6 +157,8 @@ export const EditMessageRequestSchema = z
   });
 /** POST /api/v2/messages/:id/reactions (toggles the caller's reaction) */
 export const ToggleReactionRequestSchema = z.object({ emoji: z.string().min(1).max(16) });
+/** POST /api/v2/turns/:turnId/cancel (stops a running agent turn; 202, or 404/409). */
+
 /** POST /api/v2/chats/:id/read */
 export const MarkReadRequestSchema = z.object({ at: z.string().datetime().optional() });
 
@@ -161,6 +203,8 @@ export type ServerFrame =
   | { type: "subscribed"; topics: string[] }
   | { type: "message.created" | "message.updated"; topic: string; message: Message }
   | { type: "message.deleted"; topic: string; chatId: string; messageId: string }
+  /** Streaming agent text: append `textDelta` to the message's text. */
+  | { type: "message.delta"; topic: string; chatId: string; messageId: string; textDelta: string }
   | { type: "chat.created" | "chat.updated"; topic: string; chat: Omit<Chat, "unreadCount"> }
   | { type: "typing"; topic: string; chatId: string; threadRootId: string | null; user: { uid: number; name: string } }
   | { type: "pong" }

@@ -1,7 +1,8 @@
 import { useCallback, useMemo } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Chat, Member, Message, Part } from "@texera-v2/protocol";
+import { type Chat, type Member, type Message, type Part, isAgentActive } from "@texera-v2/protocol";
 import {
+  cancelTurn,
   createChat,
   deleteMessage,
   editMessage,
@@ -234,4 +235,20 @@ export function useMarkRead(chatId: string) {
       );
     },
   });
+}
+
+/** Stops a running agent turn. Rejects with 404 (unknown turn) or 409 (already finished). */
+export function useCancelTurn() {
+  return useMutation<void, Error, string>({ mutationFn: turnId => cancelTurn(turnId) });
+}
+
+/** Messages written by an agent whose turn is still running, oldest first. */
+export function activeAgentMessages(messages: Message[]): Message[] {
+  return messages.filter(m => m.agent != null && isAgentActive(m.agent.status));
+}
+
+/** The newest running agent message in the channel, for a "Texera is thinking…" indicator. */
+export function useActiveAgentTurn(chatId: string | null): Message | null {
+  const { messages } = useChannel(chatId);
+  return useMemo(() => activeAgentMessages(messages).at(-1) ?? null, [messages]);
 }

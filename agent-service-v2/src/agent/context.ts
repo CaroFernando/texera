@@ -1,0 +1,173 @@
+import type { ModelMessage } from "ai";
+import type { Part } from "@texera-v2/protocol";
+
+/** A chat message as the agent sees it. Deleted and in-progress agent messages are left out by the caller. */
+export interface ConversationMessage {
+  id: string;
+  createdAt: Date;
+  authorKind: "user" | "agent" | "system";
+  authorName: string;
+  parts: Part[];
+}
+
+export interface SummaryState {
+  text: string;
+  /** The summary covers every message up to and including (createdAt, id). */
+  coversThroughId: string;
+  coversThroughCreatedAt: Date;
+}
+
+/** Folds `older` into `previous` and returns the new summary text. */
+export type Compactor = (
+  older: ConversationMessage[],
+  previous: string | null,
+  signal?: AbortSignal,
+) => Promise<string>;
+
+export interface ContextInput {
+  /** Oldest first. */
+  conversation: ConversationMessage[];
+  budgetChars: number;
+  workflowOutline: string;
+  /** Rendered "Changes since your last reply" lines, oldest first. */
+  changeLines: string[];
+  /** Selected operators, already named. */
+  selectionNames: string[];
+  catalog: string;
+  summary: SummaryState | null;
+  compact: Compactor;
+  /** The instruction at the end of the final user message. */
+  task: string;
+  /** Cancels compaction along with the turn. */
+  abortSignal?: AbortSignal;
+}
+
+export interface ContextResult {
+  messages: ModelMessage[];
+  /** The summary to use from now on. Differs from the input when compaction ran. */
+  summary: SummaryState | null;
+  /** Messages that fell out of the window and could not be summarized. */
+  omitted: number;
+}
+
+export const SUMMARY_MAX_CHARS = 8000;
+
+export function hhmm(d: Date): string {
+  return d.toISOString().slice(11, 16);
+}
+
+/** Plain text of parts: mentions as @name, operator refs as #label [[op:id]] so the model can cite them. */
+export function partsToPlain(parts: Part[]): string {
+  return parts
+    .map(p => {
+      if (p.type === "text") return p.text;
+      if (p.type === "mention") return `@${p.target.name}`;
+      return `#${p.label} [[op:${p.operatorId}]]`;
+    })
+    .join("")
+    .trim();
+}
+
+export function renderLine(m: ConversationMessage): string {
+  return `${m.authorName} (${hhmm(m.createdAt)}): ${partsToPlain(m.parts)}`;
+}
+
+/** True when the summary already covers this message. */
+export function coveredBy(m: ConversationMessage, s: SummaryState | null): boolean {
+  if (!s) return false;
+  const t = m.createdAt.getTime();
+  const c = s.coversThroughCreatedAt.getTime();
+  if (t !== c) return t < c;
+  return m.id <= s.coversThroughId;
+}
+
+function contextBlocks(input: ContextInput): string {
+  const changes = input.changeLines.length > 0 ? input.changeLines.join("\n") : "(none)";
+  const selection = input.selectionNames.length > 0 ? input.selectionNames.join(", ") : "(none)";
+  return [
+    `<workflow>\n${input.workflowOutline}\n</workflow>`,
+    `<changes_since_your_last_reply>\n${changes}\n</changes_since_your_last_reply>`,
+    `<selected_operators>${selection}</selected_operators>`,
+    `<operator_catalog>\n${input.catalog}\n</operator_catalog>`,
+  ].join("\n\n");
+}
+
+/**
+ * Builds the model messages for one turn. The newest messages stay verbatim; when the conversation does not fit
+ * the budget, the older ones are folded into the chat summary (compacted incrementally, once per message).
+ * Agent replies become assistant messages; everything else is a transcript in "Name (hh:mm): text" lines.
+ */
+export async function buildContext(input: ContextInput): Promise<ContextResult> {
+  const { conversation } = input;
+  const blocks = contextBlocks(input);
+  const available = input.budgetChars - blocks.length - input.task.length - SUMMARY_MAX_CHARS;
+
+  // Walk from the newest message backwards while the transcript fits. The newest message always stays.
+  let used = 0;
+  let start = conversation.length;
+  for (let i = conversation.length - 1; i >= 0; i--) {
+    const len = renderLine(conversation[i]).length + 1;
+    if (start < conversation.length && used + len > available) break;
+    used += len;
+    start = i;
+  }
+  const kept = conversation.slice(start);
+  const older = conversation.slice(0, start);
+
+  let summary = input.summary;
+  let omitted = 0;
+  if (older.length > 0) {
+    const pending = older.filter(m => !coveredBy(m, summary));
+    if (pending.length > 0) {
+      const last = pending[pending.length - 1];
+      try {
+        const text = (await input.compact(pending, summary?.text ?? null, input.abortSignal)).trim();
+        if (text) {
+          summary = { text, coversThroughId: last.id, coversThroughCreatedAt: last.createdAt };
+        } else {
+          omitted = pending.length;
+        }
+      } catch {
+        omitted = pending.length;
+      }
+    }
+  }
+
+  const messages: ModelMessage[] = [];
+  if (summary) {
+    messages.push({
+      role: "user",
+      content: `Summary of the earlier conversation in this chat:\n${summary.text.slice(0, SUMMARY_MAX_CHARS)}`,
+    });
+  }
+
+  let userLines: string[] = [];
+  const flushUser = () => {
+    if (userLines.length > 0) messages.push({ role: "user", content: userLines.join("\n") });
+    userLines = [];
+  };
+  for (const m of kept) {
+    if (m.authorKind === "agent") {
+      flushUser();
+      const text = partsToPlain(m.parts);
+      if (text) messages.push({ role: "assistant", content: text });
+    } else {
+      userLines.push(renderLine(m));
+    }
+  }
+  flushUser();
+
+  const finalText = `${blocks}\n\n${input.task}`;
+  const last = messages[messages.length - 1];
+  if (last && last.role === "user" && typeof last.content === "string") {
+    last.content = `${last.content}\n\n${finalText}`;
+  } else {
+    messages.push({ role: "user", content: finalText });
+  }
+
+  return {
+    messages,
+    summary,
+    omitted,
+  };
+}

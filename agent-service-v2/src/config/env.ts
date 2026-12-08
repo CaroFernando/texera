@@ -24,6 +24,18 @@ export const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1).default("postgres://texera:password@localhost:5432/texera_db"),
   TEXERA_DASHBOARD_SERVICE_ENDPOINT: z.string().url().default("http://localhost:8080"),
   LOG_LEVEL: z.enum(["error", "warn", "info", "debug"]).default("info"),
+  /**
+   * Any OpenAI-compatible chat-completions endpoint: LiteLLM (default, local-dev proxy), xAI
+   * (https://api.x.ai/v1), OpenAI, Ollama, vLLM, ... The model comes from LLM_MODEL, else the agent profile.
+   */
+  LLM_BASE_URL: z.string().url().default("http://localhost:4000/v1"),
+  LLM_API_KEY: z.string().default(process.env.LITELLM_MASTER_KEY ?? "sk-texera-internal-do-not-share"),
+  LLM_MODEL: z.string().optional(),
+  /** Name shown in logs / message metadata for the provider. */
+  LLM_PROVIDER_NAME: z.string().default("openai-compatible"),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(50).default(12),
+  /** Rough budget for conversation + workflow context, in characters (~4 chars per token). */
+  AGENT_CONTEXT_CHARS: z.coerce.number().int().min(4000).default(120000),
   RUN_MIGRATIONS: z
     .enum(["true", "false"])
     .default("true")

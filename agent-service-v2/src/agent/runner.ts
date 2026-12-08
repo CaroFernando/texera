@@ -1,0 +1,641 @@
+import { APICallError, stepCountIs, streamText, type LanguageModel } from "ai";
+import {
+  MAX_MESSAGE_LENGTH,
+  MAX_TEXT_LENGTH,
+  type AgentMeta,
+  type AgentStep,
+  type Message,
+  type Part,
+  type WorkflowContent,
+} from "@texera-v2/protocol";
+import type { ChatRepo, MessageRow } from "../chat/repo";
+import type { AgentChatPort, CancelOutcome } from "../chat/service";
+import type { ChangeStore } from "../ledger/store";
+import type { MetadataService } from "../texera/metadata";
+import { recentChanges, isInteresting, renderChange } from "./changes";
+import { buildContext, type ConversationMessage } from "./context";
+import { createCompactor } from "./compaction";
+import type { AgentStore } from "./store";
+import { AGENT_HANDLE } from "./profile";
+import { buildSystemPrompt } from "./prompts";
+import { createToolkit, type Toolkit } from "./tools";
+import { operatorName, operatorNames, renderWorkflowOutline } from "./workflow-view";
+
+/** Text deltas are published at most this often. */
+export const FLUSH_MS = 60;
+/** Messages read from the channel for the conversation. */
+export const CONVERSATION_LIMIT = 200;
+/** Changes shown as "since your last reply". */
+export const CHANGE_CONTEXT_LIMIT = 60;
+/** The instruction at the end of the final user message. */
+const TASK = "Reply to the latest message that mentions @Texera. Use your tools when you need the workflow.";
+
+export interface EnqueueInput {
+  chatId: string;
+  wid: number;
+  triggerMessage: Message;
+  invokedBy: { uid: number; name: string };
+  token: string;
+}
+
+export interface AgentRunner {
+  /** Starts (or queues) a turn; resolves with the turn id once the reply message exists. */
+  enqueue(input: EnqueueInput): Promise<string>;
+  cancel(turnId: string): Promise<CancelOutcome>;
+  turnWid(turnId: string): Promise<number | null>;
+  /** Startup sweep: turns left active by a previous process are marked failed. Returns how many. */
+  sweepInterrupted(): Promise<number>;
+  /** Resolves when no turn is queued or running. Used by tests and shutdown. */
+  idle(): Promise<void>;
+}
+
+export interface Logger {
+  info(obj: object, msg?: string): void;
+  error(obj: object, msg?: string): void;
+}
+
+export interface AgentRunnerDeps {
+  chat: AgentChatPort;
+  repo: Pick<ChatRepo, "getMessage" | "listChannel" | "listThread">;
+  store: AgentStore;
+  ledger: ChangeStore;
+  /** The workflow as the agent may read it. Rejects when it cannot be loaded. */
+  workflow(wid: number, token: string): Promise<WorkflowContent>;
+  catalog: MetadataService;
+  /** Creates the chat model for a model id. */
+  model(modelId: string): LanguageModel;
+  modelId: string;
+  maxSteps: number;
+  contextChars: number;
+  logger: Logger;
+  now?: () => Date;
+}
+
+type Status = "queued" | "thinking" | "working" | "streaming" | "done" | "failed" | "cancelled";
+type FinalStatus = "done" | "failed" | "cancelled";
+/** Error codes the chat may show. Raw provider or server errors never leave the server. */
+export type AgentErrorCode = "llm_unreachable" | "llm_error" | "prepare_failed" | "internal";
+
+const TERMINAL = new Set<string>(["done", "failed", "cancelled"]);
+const ACTIVE = new Set<string>(["queued", "thinking", "working", "streaming"]);
+
+const FRIENDLY: Record<AgentErrorCode, string> = {
+  llm_unreachable: "I couldn't reach the language model. Please check the LLM settings and try again.",
+  llm_error: "I couldn't reach the language model. Please check the LLM settings and try again.",
+  prepare_failed: "I couldn't prepare an answer for this chat. Please try again.",
+  internal: "Something went wrong while I was answering. Please try again.",
+};
+
+interface Job {
+  turnId: string;
+  replyId: string;
+  chatId: string;
+  wid: number;
+  trigger: Message;
+  invokedBy: { uid: number; name: string };
+  token: string;
+  controller: AbortController;
+  cancelled: boolean;
+  started: boolean;
+  steps: AgentStep[];
+  /** Resolves once the turn row and the reply message exist. */
+  ready: Promise<void>;
+}
+
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Longest error message a log line or message carries. */
+export const SAFE_MESSAGE_CHARS = 300;
+
+/**
+ * An error as safe to log: name, message (capped), and for provider errors the status and URL. Provider errors
+ * serialize the whole request (the conversation) and the response body, so those fields are never included.
+ */
+export function safeErr(err: unknown): { name?: string; message: string; statusCode?: number; url?: string } {
+  const message = (err instanceof Error ? err.message : String(err)).slice(0, SAFE_MESSAGE_CHARS);
+  if (APICallError.isInstance(err)) {
+    return { name: err.name, message, statusCode: err.statusCode, url: err.url };
+  }
+  return err instanceof Error ? { name: err.name, message } : { message };
+}
+
+/** Streamed text is kept at most this long; later output is cut with an ellipsis. */
+export const STREAM_TEXT_CAP = 50_000;
+const isAbort = (err: unknown) => err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+
+/** Where the reply goes: thread replies stay in their thread, anchored comments get a thread, channel posts stay top level. */
+export function replyThreadRoot(trigger: Message): string | null {
+  if (trigger.threadRootId) return trigger.threadRootId;
+  if (trigger.anchor) return trigger.id;
+  return null;
+}
+
+/** Error code for a failed turn. Only the code is shown to people; the raw error goes to the store and the log. */
+export function errorCode(err: unknown, phase: "prepare" | "model"): AgentErrorCode {
+  if (phase === "prepare") return "prepare_failed";
+  if (APICallError.isInstance(err)) return err.statusCode === undefined ? "llm_unreachable" : "llm_error";
+  return "internal";
+}
+
+/**
+ * Caps text to what a message may hold: each text part at MAX_TEXT_LENGTH, all text together at MAX_MESSAGE_LENGTH.
+ * Text cut off at the total limit ends with "…" and the parts after it are dropped.
+ */
+export function capParts(parts: Part[]): Part[] {
+  const out: Part[] = [];
+  let budget = MAX_MESSAGE_LENGTH;
+  let cut = false;
+  for (const part of parts) {
+    if (part.type !== "text") {
+      if (!cut) out.push(part);
+      continue;
+    }
+    if (cut) continue;
+    let rest = part.text;
+    if (rest.length > budget) {
+      rest = budget > 1 ? `${rest.slice(0, budget - 1)}…` : "";
+      cut = true;
+    }
+    budget -= rest.length;
+    for (let i = 0; i < rest.length; i += MAX_TEXT_LENGTH) {
+      out.push({ type: "text", text: rest.slice(i, i + MAX_TEXT_LENGTH) });
+    }
+  }
+  return out;
+}
+
+/** Operator refs in the answer ([[op:<id>]]) become operatorRef parts; unknown ids become plain text. */
+export function textToParts(text: string, labels: Map<string, string>): Part[] {
+  const parts: Part[] = [];
+  const re = /\[\[op:([^\]\s]+)\]\]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push({ type: "text", text: text.slice(last, m.index) });
+    const id = m[1];
+    const label = labels.get(id);
+    parts.push(label ? { type: "operatorRef", operatorId: id, label } : { type: "text", text: `#${id}` });
+    last = re.lastIndex;
+    // Models sometimes repeat the name after the chip ("[[op:x]] Filter keeps…"); the chip already shows it.
+    if (label) {
+      // Optional closing markup of the chip (e.g. "**"), whitespace, then the name, optionally in ` or ** / *.
+      const name = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const repeat = new RegExp(`^((?:\\*\\*|\\*)?)\\s*(\`|\\*\\*|\\*)?${name}\\2(?![\\w])`);
+      const r = repeat.exec(text.slice(last));
+      if (r) {
+        if (r[1]) parts.push({ type: "text", text: r[1] });
+        last += r[0].length;
+      }
+    }
+  }
+  if (last < text.length) parts.push({ type: "text", text: text.slice(last) });
+  // Merge neighbouring text parts (left over from dropped repeats).
+  const merged: Part[] = [];
+  for (const p of parts) {
+    const prev = merged.at(-1);
+    if (p.type === "text" && prev?.type === "text")
+      merged[merged.length - 1] = { type: "text", text: prev.text + p.text };
+    else merged.push(p);
+  }
+  return capParts(merged);
+}
+
+/** Text up to this long written right before a tool call is shown as a step, not as part of the answer. */
+const PREAMBLE_MAX = 240;
+
+const messageText = (text: string): Part[] => [{ type: "text", text }];
+
+/** Calls fn at most once; later calls share its promise. */
+function memo<T>(fn: () => Promise<T>): () => Promise<T> {
+  let cached: Promise<T> | null = null;
+  return () => (cached ??= fn());
+}
+
+export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
+  const now = deps.now ?? (() => new Date());
+  const jobs = new Map<string, Job>();
+  const chains = new Map<string, Promise<void>>();
+
+  async function loadConversation(job: Job): Promise<ConversationMessage[]> {
+    const { chatId, trigger } = job;
+    const root = trigger.threadRootId ?? (trigger.anchor ? trigger.id : null);
+    const rows = new Map<string, MessageRow>();
+    for (const row of await deps.repo.listChannel(chatId, undefined, CONVERSATION_LIMIT)) rows.set(row.id, row);
+    if (root) {
+      const rootRow = await deps.repo.getMessage(root);
+      if (rootRow) rows.set(rootRow.id, rootRow);
+      for (const row of await deps.repo.listThread(root)) rows.set(row.id, row);
+    }
+    return [...rows.values()]
+      .filter(r => r.deletedAt === null)
+      .filter(r => !(r.agentMeta && ACTIVE.has(r.agentMeta.status)))
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(r => ({
+        id: r.id,
+        createdAt: r.createdAt,
+        authorKind: r.authorKind,
+        authorName: r.authorName ?? "",
+        parts: r.parts,
+      }));
+  }
+
+  /** Everything the model sees for this turn, plus the workflow loader the tools use. */
+  async function prepare(job: Job) {
+    let content: WorkflowContent | null = null;
+    let workflowError = "";
+    const load = memo(() => deps.workflow(job.wid, job.token));
+    try {
+      content = await load();
+    } catch (err) {
+      // The model is told the outline is unavailable; the reason stays out of the chat.
+      workflowError = errorText(err);
+      deps.logger.error({ turnId: job.turnId, err: workflowError }, "workflow unavailable for agent turn");
+    }
+    const names = operatorNames(content);
+    const outline = content ? renderWorkflowOutline(content) : `(unavailable: ${workflowError})`;
+
+    const lastSeen = await deps.store.getLastSeen(job.chatId, AGENT_HANDLE);
+    const changes = (await recentChanges(deps.ledger, job.wid, lastSeen, CHANGE_CONTEXT_LIMIT)).filter(isInteresting);
+    const changeLines = changes.map(c => `- ${renderChange(c, names)}`);
+
+    const catalog = await deps.catalog.digest().catch(() => "(operator catalog unavailable)");
+    const selectionNames = (job.trigger.context?.selection ?? []).map(id => {
+      const name = names.get(id);
+      return name ? `${name} (${id})` : id;
+    });
+
+    const existing = await deps.store.getSummary(job.chatId);
+    const conversation = await loadConversation(job);
+    const context = await buildContext({
+      conversation,
+      budgetChars: deps.contextChars,
+      workflowOutline: outline,
+      changeLines,
+      selectionNames,
+      catalog,
+      summary: existing,
+      compact: createCompactor(deps.model(deps.modelId)),
+      task: TASK,
+      abortSignal: job.controller.signal,
+    });
+    if (context.summary && context.summary !== existing) {
+      await deps.store.putSummary(job.chatId, context.summary);
+    }
+
+    const toolkit: Toolkit = createToolkit({
+      wid: job.wid,
+      workflow: load,
+      catalog: deps.catalog,
+      ledger: deps.ledger,
+    });
+    return { messages: context.messages, toolkit, lastSeen, labelsFrom: content };
+  }
+
+  async function labelsNow(job: Job, fallback: WorkflowContent | null): Promise<Map<string, string>> {
+    const fresh = await deps.workflow(job.wid, job.token).catch(() => fallback);
+    const map = new Map<string, string>();
+    for (const op of fresh?.operators ?? []) map.set(op.operatorID, operatorName(op));
+    return map;
+  }
+
+  /**
+   * Writes the final state of a turn. Never throws: a failed write is logged and retried once without the steps
+   * (parts, status and error are kept), so the reply does not stay "thinking" just because the first save failed.
+   */
+  async function finish(
+    job: Job,
+    status: FinalStatus,
+    parts: Part[],
+    extra: { code?: AgentErrorCode; rawError?: string; usage?: unknown } = {},
+  ): Promise<void> {
+    const { turnId, replyId } = job;
+    const steps = job.steps.map(s =>
+      s.state === "running" ? { ...s, state: status === "done" ? ("done" as const) : ("error" as const) } : s,
+    );
+    const meta = (withSteps: boolean): AgentMeta => ({
+      turnId,
+      status,
+      steps: withSteps ? steps : [],
+      model: deps.modelId,
+      ...(extra.code ? { error: extra.code } : {}),
+    });
+    const attempt = async (full: boolean) => {
+      // The retry keeps the final parts and the status/error; only the steps may be dropped.
+      await deps.chat.updateReply(replyId, { parts, agentMeta: meta(full) });
+      await deps.store.updateTurn(turnId, {
+        status,
+        error: extra.rawError ?? null,
+        endedAt: now(),
+        ...(extra.usage !== undefined ? { usage: extra.usage } : {}),
+      });
+    };
+    try {
+      await attempt(true);
+    } catch (err) {
+      deps.logger.error({ err: safeErr(err), turnId }, "could not save the agent reply; retrying without steps");
+      try {
+        await attempt(false);
+      } catch (retryErr) {
+        deps.logger.error({ err: safeErr(retryErr), turnId }, "could not save the agent reply");
+      }
+    }
+  }
+
+  async function runJob(job: Job): Promise<void> {
+    // A turn cancelled while queued was already finalized by cancel().
+    if (job.cancelled) return;
+    job.started = true;
+    const { turnId, chatId, replyId } = job;
+    try {
+      await deps.store.updateTurn(turnId, { status: "thinking", startedAt: now() });
+    } catch (err) {
+      deps.logger.error({ err: safeErr(err), turnId }, "could not mark the agent turn as started");
+    }
+
+    let text = "";
+    let held = "";
+    let unsent = "";
+    let capped = false;
+    const appendText = (chunk: string) => {
+      if (capped) return;
+      if (text.length + chunk.length > STREAM_TEXT_CAP) {
+        chunk = `${chunk.slice(0, Math.max(0, STREAM_TEXT_CAP - text.length))}…`;
+        capped = true;
+      }
+      text += chunk;
+      unsent += chunk;
+      timer ??= setTimeout(flush, FLUSH_MS);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let labels = new Map<string, string>();
+    let phase: "prepare" | "model" = "prepare";
+
+    const flush = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (unsent) {
+        deps.chat.publishDelta(chatId, replyId, unsent);
+        unsent = "";
+      }
+    };
+    // Every mid-turn update carries the text so far, so clients never lose streamed text.
+    const setStatus = async (status: Status) => {
+      flush();
+      try {
+        await deps.chat.updateReply(replyId, {
+          parts: textToParts(text, labels),
+          agentMeta: { turnId, status, steps: job.steps.map(s => ({ ...s })), model: deps.modelId },
+        });
+      } catch (err) {
+        deps.logger.error({ err: safeErr(err), turnId }, "could not publish agent progress");
+      }
+    };
+
+    try {
+      const prep = await prepare(job);
+      labels = await labelsNow(job, prep.labelsFrom);
+      if (job.controller.signal.aborted) {
+        // Cancelled while the context was being prepared: the model is never called.
+        await finish(job, "cancelled", []);
+        return;
+      }
+      phase = "model";
+      const toolkit = prep.toolkit;
+      const result = streamText({
+        model: deps.model(deps.modelId),
+        system: buildSystemPrompt(),
+        messages: prep.messages,
+        tools: toolkit.tools,
+        stopWhen: stepCountIs(deps.maxSteps),
+        abortSignal: job.controller.signal,
+      });
+
+      let status: Status = "thinking";
+      // Models often write a short line ("Let me check the filter.") and then call tools. Each step's text is
+      // held back until it is clearly part of the answer (long, or a paragraph break, or the step ends without
+      // a tool call); if a tool call comes first, the line becomes a "note" step instead of answer text.
+      held = "";
+      let streamingStep = false;
+      let toolSinceText = false;
+      const release = async () => {
+        if (!held) return;
+        if (status !== "streaming") {
+          status = "streaming";
+          await setStatus(status);
+        }
+        // Text written after tool calls starts a new paragraph.
+        if (toolSinceText && text && !/\s$/.test(text) && !/^\s/.test(held)) appendText("\n\n");
+        toolSinceText = false;
+        appendText(held);
+        held = "";
+      };
+      for await (const part of result.fullStream) {
+        if (part.type === "text-delta") {
+          held += part.text;
+          if (streamingStep || held.length > PREAMBLE_MAX || held.includes("\n\n")) {
+            streamingStep = true;
+            await release();
+          }
+        } else if (part.type === "finish-step") {
+          await release();
+          streamingStep = false;
+        } else if (part.type === "tool-call") {
+          if (held.trim()) {
+            job.steps.push({ id: `note-${job.steps.length}`, kind: "note", label: held.trim(), state: "done" });
+            held = "";
+          }
+          toolSinceText = true;
+          const info = toolkit.describeCall(part.toolName, part.input);
+          job.steps.push({
+            id: part.toolCallId,
+            kind: "tool",
+            label: info.label,
+            toolName: part.toolName,
+            ...(info.operatorIds?.length ? { operatorIds: info.operatorIds } : {}),
+            state: "running",
+          });
+          if (status === "thinking") status = "working";
+          await setStatus(status);
+        } else if (part.type === "tool-result") {
+          const step = job.steps.find(s => s.id === part.toolCallId);
+          if (step) {
+            const info = toolkit.describeResult(part.toolName, part.input, part.output);
+            step.label = info.label;
+            if (info.operatorIds?.length) step.operatorIds = info.operatorIds;
+            step.state = "done";
+          }
+          await setStatus(status);
+        } else if (part.type === "tool-error") {
+          const step = job.steps.find(s => s.id === part.toolCallId);
+          if (step) step.state = "error";
+          await setStatus(status);
+        } else if (part.type === "error") {
+          throw part.error;
+        }
+      }
+      await release();
+      flush();
+
+      if (job.controller.signal.aborted) {
+        await finish(job, "cancelled", textToParts(text, labels));
+        return;
+      }
+      let usage: unknown;
+      try {
+        usage = await result.totalUsage;
+      } catch {
+        usage = undefined;
+      }
+      await finish(job, "done", textToParts(text, labels), { usage });
+      try {
+        const latest = await deps.ledger.latest(job.wid);
+        if (latest && latest.id > prep.lastSeen) await deps.store.setLastSeen(chatId, AGENT_HANDLE, latest.id);
+      } catch (err) {
+        deps.logger.error({ err: safeErr(err), turnId }, "could not advance the agent's last-seen change");
+      }
+      deps.logger.info({ turnId, chars: text.length }, "agent turn done");
+    } catch (err) {
+      if (held) appendText(held);
+      flush();
+      if (job.controller.signal.aborted || isAbort(err)) {
+        await finish(job, "cancelled", textToParts(text, labels));
+        return;
+      }
+      const code = errorCode(err, phase);
+      // The raw error is logged and kept on the turn row only.
+      deps.logger.error({ err: safeErr(err), turnId, phase, code }, "agent turn failed");
+      await finish(job, "failed", messageText(FRIENDLY[code]), {
+        code,
+        rawError: errorText(err).slice(0, 500),
+      });
+    } finally {
+      flush();
+      jobs.delete(turnId);
+    }
+  }
+
+  return {
+    enqueue(input) {
+      const { chatId, wid, triggerMessage: trigger } = input;
+      // Registered synchronously, so the queue order and the "queued" status follow the order of the calls.
+      const busy = chains.has(chatId);
+      const job: Job = {
+        turnId: "",
+        replyId: "",
+        chatId,
+        wid,
+        trigger,
+        invokedBy: input.invokedBy,
+        token: input.token,
+        controller: new AbortController(),
+        cancelled: false,
+        started: false,
+        steps: [],
+        ready: Promise.resolve(),
+      };
+      job.ready = (async () => {
+        const turnId = await deps.store.insertTurn({
+          chatId,
+          wid,
+          agentHandle: AGENT_HANDLE,
+          triggerMessageId: trigger.id,
+          invokedByUid: input.invokedBy.uid,
+          status: "queued",
+          model: deps.modelId,
+        });
+        job.turnId = turnId;
+        const reply = await deps.chat.createReply({
+          chatId,
+          threadRootId: replyThreadRoot(trigger),
+          parts: [],
+          agentMeta: { turnId, status: busy ? "queued" : "thinking", steps: [], model: deps.modelId },
+        });
+        job.replyId = reply.id;
+        jobs.set(turnId, job);
+        await deps.store.updateTurn(turnId, { replyMessageId: reply.id });
+        // A cancel that landed while this setup was still awaiting (before jobs.set) only updated storage.
+        // Such a turn is finalized here, so the model is never called for it.
+        const row = await deps.store.getTurn(turnId);
+        if (row?.status === "cancelled" && !job.cancelled) {
+          job.cancelled = true;
+          job.started = true;
+          jobs.delete(turnId);
+          await finish(job, "cancelled", []);
+        }
+      })();
+
+      const previous = chains.get(chatId) ?? Promise.resolve();
+      const next: Promise<void> = previous
+        .then(() => job.ready)
+        .then(() => runJob(job))
+        .catch(err => deps.logger.error({ err: safeErr(err), turnId: job.turnId }, "agent turn crashed"))
+        .finally(() => {
+          if (chains.get(chatId) === next) chains.delete(chatId);
+        });
+      chains.set(chatId, next);
+      return job.ready.then(() => job.turnId);
+    },
+
+    async cancel(turnId) {
+      const job = jobs.get(turnId);
+      if (job) {
+        job.cancelled = true;
+        job.controller.abort();
+        if (!job.started) {
+          // Still queued: nothing to stop, so the placeholder is finalized now.
+          job.started = true;
+          jobs.delete(turnId);
+          await finish(job, "cancelled", []);
+        }
+        return "cancelled";
+      }
+      const row = await deps.store.getTurn(turnId);
+      if (!row) return "unknown";
+      if (TERMINAL.has(row.status)) return "finished";
+      // Not running in this process (e.g. after a restart): finalize the record and its reply here.
+      await deps.store.updateTurn(turnId, { status: "cancelled", endedAt: now() });
+      if (row.replyMessageId) {
+        await deps.chat
+          .updateReply(row.replyMessageId, { agentMeta: { turnId, status: "cancelled", steps: [], model: row.model } })
+          .catch(err =>
+            deps.logger.error({ err: safeErr(err), turnId }, "could not finalize the reply of a cancelled turn"),
+          );
+      }
+      return "cancelled";
+    },
+
+    async turnWid(turnId) {
+      const row = await deps.store.getTurn(turnId);
+      return row?.wid ?? null;
+    },
+
+    /**
+     * Startup sweep. Assumes a single agent-service process (the job queue is in memory): run with two processes
+     * against one database and this would fail turns the other process is still running.
+     */
+    async sweepInterrupted() {
+      const rows = await deps.store.failActive("interrupted", now());
+      for (const row of rows) {
+        if (!row.replyMessageId) continue;
+        const reply = await deps.repo.getMessage(row.replyMessageId);
+        const steps: AgentStep[] = (reply?.agentMeta?.steps ?? []).map(s =>
+          s.state === "running" ? { ...s, state: "error" as const } : s,
+        );
+        await deps.chat
+          .updateReply(row.replyMessageId, {
+            agentMeta: { turnId: row.id, status: "failed", steps, model: row.model, error: "interrupted" },
+          })
+          .catch(err =>
+            deps.logger.error({ err: safeErr(err), turnId: row.id }, "could not mark an interrupted reply"),
+          );
+      }
+      return rows.length;
+    },
+
+    async idle() {
+      while (chains.size > 0) await Promise.all([...chains.values()]);
+    },
+  };
+}

@@ -53,6 +53,13 @@ const MessageDeletedSchema = z.object({
   chatId: z.string(),
   messageId: z.string(),
 });
+const MessageDeltaSchema = z.object({
+  type: z.literal("message.delta"),
+  topic: z.string(),
+  chatId: z.string(),
+  messageId: z.string(),
+  textDelta: z.string(),
+});
 const ChatFrameSchema = z.object({
   type: z.enum(["chat.created", "chat.updated"]),
   topic: z.string(),
@@ -72,6 +79,7 @@ const ServerFrameSchema = z.union([
   SubscribedSchema,
   MessageFrameSchema,
   MessageDeletedSchema,
+  MessageDeltaSchema,
   ChatFrameSchema,
   TypingSchema,
   PongSchema,

@@ -107,3 +107,8 @@ export function toggleReaction(messageId: string, emoji: string): Promise<Messag
 export function listMembers(wid: number): Promise<Member[]> {
   return apiFetch<Member[]>(`/api/v2/workflows/${wid}/members`, { schema: MembersSchema });
 }
+
+/** Stops a running agent turn. 202 when stopped, 404 for an unknown turn, 409 when the turn already finished. */
+export function cancelTurn(turnId: string): Promise<void> {
+  return apiFetch<void>(`/api/v2/turns/${encodeURIComponent(turnId)}/cancel`, { method: "POST" });
+}

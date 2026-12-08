@@ -49,9 +49,9 @@ function authorKey(m: Message): string | null {
   }
 }
 
-/** System messages and comment threads (anchored roots) always keep their own header. */
+/** System messages, comment threads and agent replies (which carry a step log) keep their own header. */
 function canCompact(m: Message): boolean {
-  return m.author.kind !== "system" && m.anchor === null;
+  return m.author.kind !== "system" && m.anchor === null && m.author.kind !== "agent";
 }
 
 export function groupMessages(messages: Message[]): GroupedMessage[] {

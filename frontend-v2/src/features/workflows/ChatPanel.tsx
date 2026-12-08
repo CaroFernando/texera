@@ -5,8 +5,17 @@
 import type { Chat, Member, Part } from "@texera-v2/protocol";
 import { useEffect, useMemo, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { ChannelHeader, ChannelView, Composer, MessageList, ThreadView, TypingIndicator } from "@/features/chat";
 import {
+  ChannelHeader,
+  ChannelView,
+  Composer,
+  MessageList,
+  SuggestedPrompts,
+  ThreadView,
+  TypingIndicator,
+} from "@/features/chat";
+import {
+  useCancelTurn,
   useChannel,
   useCreateChat,
   useDeleteMessage,
@@ -77,6 +86,7 @@ function typingNames(typing: ChatPanelProps["typing"], chatId: string, threadRoo
 }
 
 function useMessageActions() {
+  const cancelTurn = useCancelTurn();
   const react = useToggleReaction();
   const edit = useEditMessage();
   const del = useDeleteMessage();
@@ -90,6 +100,7 @@ function useMessageActions() {
       onReact: (id: string, emoji: string) => react.mutate({ id, emoji }, { onError: fail("update the reaction") }),
       onEdit: (id: string, parts: Part[]) => edit.mutate({ id, parts }, { onError: fail("edit the message") }),
       onDelete: (id: string) => del.mutate(id, { onError: fail("delete the message") }),
+      onStopAgent: (turnId: string) => cancelTurn.mutate(turnId, { onError: fail("stop Texera") }),
     },
   };
 }
@@ -159,21 +170,38 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
       }
       typing={<TypingIndicator names={typingNames(props.typing, activeChatId, null)} />}
       composer={
-        <Composer
-          members={mentionable}
-          agents={AGENTS}
-          operators={props.operators}
-          selection={props.selection}
-          onClearSelection={props.onClearSelection}
-          placeholder="Message the team · @ to mention, # for an operator"
-          onTyping={() => props.sendTyping(activeChatId, null)}
-          onSend={parts =>
-            send.mutateAsync({
-              parts,
-              context: props.selection.length ? { selection: props.selection.map(s => s.id) } : undefined,
-            })
-          }
-        />
+        <>
+          <SuggestedPrompts
+            selectionLabel={props.selection.length === 1 ? props.selection[0].label : undefined}
+            disabled={send.isPending}
+            onAsk={text => {
+              void send
+                .mutateAsync({
+                  parts: [
+                    { type: "mention", target: { kind: "agent", handle: AGENTS[0].handle, name: AGENTS[0].name } },
+                    { type: "text", text: ` ${text}` },
+                  ],
+                  context: props.selection.length ? { selection: props.selection.map(sel => sel.id) } : undefined,
+                })
+                .catch(() => undefined);
+            }}
+          />
+          <Composer
+            members={mentionable}
+            agents={AGENTS}
+            operators={props.operators}
+            selection={props.selection}
+            onClearSelection={props.onClearSelection}
+            placeholder="Message the team · @ to mention, # for an operator"
+            onTyping={() => props.sendTyping(activeChatId, null)}
+            onSend={parts =>
+              send.mutateAsync({
+                parts,
+                context: props.selection.length ? { selection: props.selection.map(s => s.id) } : undefined,
+              })
+            }
+          />
+        </>
       }
     />
   );

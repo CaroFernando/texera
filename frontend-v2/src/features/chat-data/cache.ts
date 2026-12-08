@@ -1,5 +1,5 @@
 import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query";
-import type { Chat, Message, ServerFrame } from "@texera-v2/protocol";
+import { type Chat, type Message, type ServerFrame, isAgentActive } from "@texera-v2/protocol";
 import type { ThreadResponse } from "@/lib/api/chat";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
@@ -190,7 +190,7 @@ export function findMessage(qc: QueryClient, id: string): Message | undefined {
 
 /** message.updated: the server's copy replaces every cached copy. */
 export function applyMessageUpdated(qc: QueryClient, m: Message): void {
-  mapMessageEverywhere(qc, m.id, () => m);
+  mapMessageEverywhere(qc, m.id, cached => mergeUpdate(cached, m));
 }
 
 /** A deleted message stays in place as a tombstone, as the server lists it after a refetch. */
@@ -268,6 +268,9 @@ export function applyFrame(qc: QueryClient, frame: ServerFrame, opts: FrameOptio
     case "message.deleted":
       markMessageDeleted(qc, frame.messageId);
       return;
+    case "message.delta":
+      applyMessageDelta(qc, frame.messageId, frame.textDelta);
+      return;
     case "chat.created":
     case "chat.updated":
       upsertChat(qc, frame.chat);
@@ -275,4 +278,49 @@ export function applyFrame(qc: QueryClient, frame: ServerFrame, opts: FrameOptio
     default:
       return;
   }
+}
+
+/** Appends streamed text to the last text part of `m`, adding a text part when there is none. */
+export function appendText(m: Message, textDelta: string): Message {
+  const parts = [...m.parts];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part?.type === "text") {
+      parts[i] = { type: "text", text: part.text + textDelta };
+      return { ...m, parts };
+    }
+  }
+  parts.push({ type: "text", text: textDelta });
+  return { ...m, parts };
+}
+
+/** A delta can still change a message that is streaming and not deleted. Anything else is final. */
+function acceptsDeltas(m: Message): boolean {
+  if (m.deletedAt !== null) return false;
+  return m.agent == null || isAgentActive(m.agent.status);
+}
+
+/**
+ * message.delta: streamed agent text in every cached copy of the message. Deltas for unknown,
+ * finished or deleted messages are ignored; the next message.created or message.updated carries the text.
+ */
+export function applyMessageDelta(qc: QueryClient, messageId: string, textDelta: string): void {
+  mapMessageEverywhere(qc, messageId, m => (acceptsDeltas(m) ? appendText(m, textDelta) : m));
+}
+
+function textLength(m: Message): number {
+  return m.parts.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
+}
+
+/**
+ * The server's copy replaces the cached one, except for a streaming agent message whose update
+ * carries less text than we already streamed (e.g. parts [] mid-turn): keep the streamed text and
+ * take everything else from the update. Final statuses always replace the message whole.
+ */
+export function mergeUpdate(cached: Message, incoming: Message): Message {
+  const streaming = incoming.agent != null && isAgentActive(incoming.agent.status);
+  if (streaming && textLength(incoming) < textLength(cached)) {
+    return { ...incoming, parts: cached.parts };
+  }
+  return incoming;
 }

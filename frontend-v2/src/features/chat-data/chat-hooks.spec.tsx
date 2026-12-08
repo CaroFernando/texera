@@ -7,7 +7,7 @@ import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { jsonResponse, makeToken } from "@/lib/test-utils";
 import { applyFrame } from "./cache";
-import { useChannel, useSendMessage, useToggleReaction } from "./chat-hooks";
+import { activeAgentMessages, useCancelTurn, useChannel, useSendMessage, useToggleReaction } from "./chat-hooks";
 import { makeMessage } from "./test-fixtures";
 
 const ME = 1;
@@ -283,3 +283,44 @@ describe("useToggleReaction rollback", () => {
 function channelMessagesOf(client: QueryClient): Message[] {
   return client.getQueryData<InfiniteData<Message[], string | undefined>>(queryKeys.channel("c1"))!.pages.flat();
 }
+
+describe("useCancelTurn", () => {
+  it("POSTs the cancel request and resolves on 202", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useCancelTurn(), { wrapper: wrapperFor(makeClient()) });
+    await act(async () => {
+      await result.current.mutateAsync("t1");
+    });
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/v2/turns/t1/cancel");
+    expect(init.method).toBe("POST");
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  });
+
+  it("surfaces a 409 when the turn already finished", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: { code: "conflict", message: "Turn already finished" } }, 409)),
+    );
+    const { result } = renderHook(() => useCancelTurn(), { wrapper: wrapperFor(makeClient()) });
+    await act(async () => {
+      await expect(result.current.mutateAsync("t1")).rejects.toMatchObject({ status: 409 });
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe("activeAgentMessages", () => {
+  it("keeps only agent messages whose turn is still running, oldest first", () => {
+    const agent = (id: string, status: "streaming" | "done" | "queued") =>
+      makeMessage({
+        id,
+        author: { kind: "agent", handle: "texera", name: "Texera" },
+        agent: { turnId: id, status, steps: [] },
+      });
+    const messages = [makeMessage({ id: "u1" }), agent("a1", "streaming"), agent("a2", "done"), agent("a3", "queued")];
+    expect(activeAgentMessages(messages).map(m => m.id)).toEqual(["a1", "a3"]);
+    expect(activeAgentMessages([makeMessage({ id: "u2" })])).toEqual([]);
+  });
+});

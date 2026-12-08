@@ -80,4 +80,10 @@ describe("groupMessages", () => {
   it("returns an empty list for no messages", () => {
     expect(groupMessages([])).toEqual([]);
   });
+
+  it("never compacts agent replies, so each turn keeps its header and step log", () => {
+    const a = makeMessage({ id: "a", author: { kind: "agent", handle: "texera", name: "Texera" } });
+    const b = makeMessage({ id: "b", author: { kind: "agent", handle: "texera", name: "Texera" } });
+    expect(groupMessages([a, b]).map(g => g.compact)).toEqual([false, false]);
+  });
 });

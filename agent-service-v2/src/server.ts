@@ -23,7 +23,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { createAccessChecker } from "./chat/access";
 import { createDrizzleChatRepo } from "./chat/repo";
-import { createChatService } from "./chat/service";
+import { createChatService, type CancelOutcome } from "./chat/service";
 import { createUserLookup, listMembers } from "./chat/members";
 import { createEventHub } from "./events/hub";
 import { startEvents } from "./events/socket";
@@ -37,6 +37,12 @@ import { createLedger } from "./ledger/service";
 import { createDrizzleChangeStore } from "./ledger/store";
 import { logger } from "./logger";
 import { createTexeraClient } from "./texera/client";
+import { createMetadataService } from "./texera/metadata";
+import { createChatModel, resolveModelId } from "./agent/llm";
+import { createAgentRunner, safeErr, type AgentRunner } from "./agent/runner";
+import { createDrizzleAgentStore } from "./agent/store";
+import { DEFAULT_AGENT_MODEL } from "./agent/profile";
+import { createWorkflowReader } from "./agent/workflow-view";
 
 const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -63,11 +69,53 @@ async function main() {
   });
 
   const chatHub = createEventHub();
+  const chatRepo = createDrizzleChatRepo(db);
+  // The runner needs the chat service and the service needs the runner (mentions and cancel): the runner is
+  // created right after the service and reached through this ref.
+  const agentRef: { runner?: AgentRunner } = {};
   const chatService = createChatService({
-    repo: createDrizzleChatRepo(db),
+    repo: chatRepo,
     access: createAccessChecker(texera),
     hub: chatHub,
+    agent: {
+      onMention: ({ trigger, ...rest }) => {
+        agentRef.runner
+          ?.enqueue({ ...rest, triggerMessage: trigger })
+          .catch(err => logger.error({ err: safeErr(err) }, "could not start the agent turn"));
+      },
+      turnWid: turnId => agentRef.runner?.turnWid(turnId) ?? Promise.resolve(null),
+      cancel: (turnId, byUid) => {
+        logger.info({ turnId, byUid }, "agent turn cancel requested");
+        return agentRef.runner?.cancel(turnId) ?? Promise.resolve<CancelOutcome>("unknown");
+      },
+    },
   });
+  const modelId = resolveModelId(env.LLM_MODEL, DEFAULT_AGENT_MODEL);
+  const llm = { baseURL: env.LLM_BASE_URL, apiKey: env.LLM_API_KEY, providerName: env.LLM_PROVIDER_NAME };
+  const runner = createAgentRunner({
+    chat: chatService.agent,
+    repo: chatRepo,
+    store: createDrizzleAgentStore(db),
+    ledger: ledgerStore,
+    workflow: createWorkflowReader({
+      liveDoc: wid => collab.state.rooms.get(`wf:${wid}`)?.doc,
+      persisted: async (wid, token) => (await texera.getWorkflow(wid, token)).content,
+    }),
+    catalog: createMetadataService(env.TEXERA_DASHBOARD_SERVICE_ENDPOINT),
+    model: id => createChatModel(llm, id),
+    modelId,
+    maxSteps: env.AGENT_MAX_STEPS,
+    contextChars: env.AGENT_CONTEXT_CHARS,
+    logger,
+  });
+  agentRef.runner = runner;
+  try {
+    const interrupted = await runner.sweepInterrupted();
+    if (interrupted > 0) logger.info({ interrupted }, "marked agent turns interrupted by a restart as failed");
+  } catch (err) {
+    logger.error({ err: safeErr(err) }, "could not sweep interrupted agent turns");
+  }
+  logger.info({ model: modelId, baseURL: llm.baseURL, provider: llm.providerName }, "agent runtime configured");
   const lookupUsers = createUserLookup(sql);
 
   const app = createApp({

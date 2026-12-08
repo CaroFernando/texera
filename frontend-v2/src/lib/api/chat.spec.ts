@@ -4,6 +4,7 @@ import { useSession } from "../session";
 import { jsonResponse, makeToken } from "../test-utils";
 import { ApiError } from "./client";
 import {
+  cancelTurn,
   createChat,
   deleteMessage,
   editMessage,
@@ -161,5 +162,50 @@ describe("chat REST client", () => {
     ).rejects.toMatchObject({
       code: "invalid_response",
     });
+  });
+});
+
+describe("cancelTurn", () => {
+  beforeEach(() => {
+    useSession.getState().signOut();
+  });
+
+  it("POSTs to the turn's cancel path and resolves on 202", async () => {
+    const fetchMock = stubFetch(new Response(null, { status: 202 }));
+    await expect(cancelTurn("t1")).resolves.toBeUndefined();
+    const [path, init] = lastCall(fetchMock);
+    expect(path).toBe("/api/v2/turns/t1/cancel");
+    expect(init.method).toBe("POST");
+  });
+
+  it("rejects with status 404 for an unknown turn", async () => {
+    stubFetch(jsonResponse({ error: { code: "not_found", message: "Unknown turn" } }, 404));
+    await expect(cancelTurn("nope")).rejects.toMatchObject({ status: 404, message: "Unknown turn" });
+  });
+
+  it("rejects with status 409 when the turn already finished", async () => {
+    stubFetch(jsonResponse({ error: { code: "conflict", message: "Turn already finished" } }, 409));
+    await expect(cancelTurn("t1")).rejects.toMatchObject({ status: 409, message: "Turn already finished" });
+  });
+
+  it("accepts an agent message with its meta", async () => {
+    stubFetch(
+      jsonResponse(
+        makeMessage({
+          id: "a1",
+          author: { kind: "agent", handle: "texera", name: "Texera" },
+          agent: {
+            turnId: "t1",
+            status: "streaming",
+            steps: [{ id: "s1", kind: "tool", label: "Read", state: "running" }],
+          },
+        }),
+      ),
+    );
+    const message = await postMessage("c1", {
+      clientMessageId: "11111111-1111-4111-8111-111111111111",
+      parts: [{ type: "text", text: "x" }],
+    });
+    expect(message.agent?.status).toBe("streaming");
   });
 });

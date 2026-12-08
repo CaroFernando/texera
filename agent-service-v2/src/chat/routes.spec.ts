@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
-import { chatTopic, ErrorBodySchema, workflowTopic, type ServerFrame } from "@texera-v2/protocol";
+import { chatTopic, ErrorBodySchema, workflowTopic, type Message, type ServerFrame } from "@texera-v2/protocol";
 import type { HubClient } from "../events/hub";
 import { TexeraError } from "../texera/client";
 import { chatRoutes } from "./routes";
@@ -538,5 +538,115 @@ describe("members", () => {
     const u = await users();
     expect((await s.req("GET", "/api/v2/workflows/7/members", u.carol)).status).toBe(403);
     expect((await s.req("GET", "/api/v2/workflows/0/members", u.alice)).status).toBe(400);
+  });
+});
+
+describe("agent turns over HTTP", () => {
+  function agentSetup() {
+    const turns = new Map<string, { wid: number; finished: boolean }>();
+    const mentions: { trigger: Message; wid: number }[] = [];
+    const t = createTestChat({
+      workflows: { 7: { owner: "alice" }, 8: { owner: "carol" } },
+      grants: { 1: [7], 3: [8] },
+      agent: {
+        onMention: ({ trigger, wid }) => void mentions.push({ trigger, wid }),
+        turnWid: async turnId => turns.get(turnId)?.wid ?? null,
+        cancel: async turnId => {
+          const turn = turns.get(turnId);
+          if (!turn) return "unknown";
+          if (turn.finished) return "finished";
+          turn.finished = true;
+          return "cancelled";
+        },
+      },
+    });
+    const app = new Hono();
+    app.route("/", chatRoutes(t.chat));
+    const req = (method: string, path: string, who: TestUser | null, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: {
+          ...(who ? auth(who.token) : {}),
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    return { t, app, req, turns, mentions };
+  }
+
+  const MENTION = { type: "mention", target: { kind: "agent", handle: "texera", name: "Texera" } };
+
+  it("POST /api/v2/turns/:id/cancel answers 202 for a running turn, 409 once it finished, 404 for unknown ids", async () => {
+    const s = agentSetup();
+    const alice = await makeUser(1, "alice");
+    const turnId = uuid(900);
+    s.turns.set(turnId, { wid: 7, finished: false });
+
+    const first = await s.req("POST", `/api/v2/turns/${turnId}/cancel`, alice);
+    expect(first.status).toBe(202);
+    expect(await first.json()).toEqual({ turnId, status: "cancelled" });
+
+    expect((await s.req("POST", `/api/v2/turns/${turnId}/cancel`, alice)).status).toBe(409);
+    expect((await s.req("POST", `/api/v2/turns/${uuid(901)}/cancel`, alice)).status).toBe(404);
+    expect((await s.req("POST", "/api/v2/turns/not-a-uuid/cancel", alice)).status).toBe(404);
+    expect((await s.req("POST", `/api/v2/turns/${turnId}/cancel`, null)).status).toBe(401);
+  });
+
+  it("cancelling needs access to the turn's workflow", async () => {
+    const s = agentSetup();
+    const carol = await makeUser(3, "carol");
+    const turnId = uuid(902);
+    s.turns.set(turnId, { wid: 7, finished: false });
+    expect((await s.req("POST", `/api/v2/turns/${turnId}/cancel`, carol)).status).toBe(403);
+    expect(s.turns.get(turnId)?.finished).toBe(false);
+  });
+
+  it("only mentions of @texera start a turn, and only for newly stored messages", async () => {
+    const s = agentSetup();
+    const alice = await makeUser(1, "alice");
+    const [chat] = await s.t.service.listChats(alice.user, alice.token, 7);
+    const post = (parts: unknown[]) =>
+      s.req("POST", `/api/v2/chats/${chat.id}/messages`, alice, { clientMessageId: crypto.randomUUID(), parts });
+
+    expect((await post([{ type: "text", text: "no agent here" }])).status).toBe(201);
+    expect(s.mentions).toHaveLength(0);
+
+    const other = { type: "mention", target: { kind: "agent", handle: "someone", name: "Someone" } };
+    expect((await post([other])).status).toBe(201);
+    expect(s.mentions).toHaveLength(0);
+
+    const id = crypto.randomUUID();
+    const body = {
+      clientMessageId: id,
+      parts: [
+        { type: "text", text: "hey " },
+        { ...MENTION, target: { ...MENTION.target, handle: "TexeRa" } },
+      ],
+    };
+    expect((await s.req("POST", `/api/v2/chats/${chat.id}/messages`, alice, body)).status).toBe(201);
+    expect((await s.req("POST", `/api/v2/chats/${chat.id}/messages`, alice, body)).status).toBe(200);
+    expect(s.mentions).toHaveLength(1);
+    expect(s.mentions[0].wid).toBe(7);
+    expect(s.mentions[0].trigger.author).toEqual({ kind: "user", uid: 1, name: "alice" });
+  });
+
+  it("users cannot edit or delete agent messages", async () => {
+    const s = agentSetup();
+    const alice = await makeUser(1, "alice");
+    const [chat] = await s.t.service.listChats(alice.user, alice.token, 7);
+    const reply = await s.t.service.agent.createReply({
+      chatId: chat.id,
+      threadRootId: null,
+      parts: [{ type: "text", text: "I am the agent" }],
+      agentMeta: { turnId: uuid(903), status: "done", steps: [] },
+    });
+    expect(reply.author).toEqual({ kind: "agent", handle: "texera", name: "Texera" });
+    expect(reply.agent?.status).toBe("done");
+
+    const edit = await s.req("PATCH", `/api/v2/messages/${reply.id}`, alice, {
+      parts: [{ type: "text", text: "mine now" }],
+    });
+    expect(edit.status).toBe(403);
+    expect((await s.req("DELETE", `/api/v2/messages/${reply.id}`, alice)).status).toBe(403);
   });
 });

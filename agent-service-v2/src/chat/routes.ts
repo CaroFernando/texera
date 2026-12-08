@@ -174,6 +174,12 @@ export function chatRoutes(deps: ChatRouteDeps) {
     return c.json(await service.toggleReaction(c.get("user"), tokenOf(c), id, body.emoji), 200);
   });
 
+  app.post("/api/v2/turns/:turnId/cancel", auth, async c => {
+    const turnId = uuidParam(c, "turnId");
+    const status = await service.cancelTurn(c.get("user"), tokenOf(c), turnId);
+    return c.json({ turnId, status }, 202);
+  });
+
   app.get("/api/v2/workflows/:wid/members", auth, async c => {
     const wid = parseWid(c.req.param("wid"));
     const user: SessionUser = c.get("user");

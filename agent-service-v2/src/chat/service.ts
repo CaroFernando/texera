@@ -1,6 +1,7 @@
 import {
   chatTopic,
   workflowTopic,
+  type AgentMeta,
   type Chat,
   type Message,
   type MessageAuthor,
@@ -9,6 +10,7 @@ import {
   type ServerFrame,
   type SessionUser,
 } from "@texera-v2/protocol";
+import { AGENT_HANDLE, AGENT_NAME } from "../agent/profile";
 import type { EventHub } from "../events/hub";
 import { AccessError, type AccessChecker } from "./access";
 import {
@@ -33,12 +35,46 @@ export class ServiceError extends Error {
   }
 }
 
+export type CancelOutcome = "cancelled" | "finished" | "unknown";
+
+/** What the agent runtime plugs into the chat service. */
+export interface AgentHooks {
+  /** A user message that mentions the agent was stored. The call must not block the request. */
+  onMention(input: {
+    chatId: string;
+    wid: number;
+    trigger: Message;
+    invokedBy: { uid: number; name: string };
+    token: string;
+  }): void;
+  /** The workflow a turn belongs to, or null for an unknown turn. */
+  turnWid(turnId: string): Promise<number | null>;
+  cancel(turnId: string, byUid: number): Promise<CancelOutcome>;
+}
+
+/** Writes from the agent runtime. Each write publishes the matching frame to the chat. */
+export interface AgentChatPort {
+  createReply(input: {
+    chatId: string;
+    threadRootId: string | null;
+    parts: Part[];
+    agentMeta: AgentMeta;
+  }): Promise<Message>;
+  updateReply(messageId: string, patch: { parts?: Part[]; agentMeta: AgentMeta }): Promise<Message>;
+  /** Streamed text of an agent reply; clients append it to the message text. */
+  publishDelta(chatId: string, messageId: string, textDelta: string): void;
+}
+
 export interface ChatServiceDeps {
   repo: ChatRepo;
   access: AccessChecker;
   hub: EventHub;
+  agent?: AgentHooks;
   now?: () => Date;
 }
+
+const isAgentMention = (part: Part) =>
+  part.type === "mention" && part.target.kind === "agent" && part.target.handle.toLowerCase() === AGENT_HANDLE;
 
 export interface PostResult {
   message: Message;
@@ -63,6 +99,10 @@ export interface ChatService {
     opts: { before?: string; limit: number },
   ): Promise<Message[]>;
   listComments(user: SessionUser, token: string, chatId: string): Promise<Message[]>;
+  /** Stops an agent turn. Throws 404 for unknown turns and 409 for finished ones. */
+  cancelTurn(user: SessionUser, token: string, turnId: string): Promise<"cancelled">;
+  /** Agent-side writes; see AgentChatPort. */
+  agent: AgentChatPort;
   post(user: SessionUser, token: string, chatId: string, req: PostMessageRequest): Promise<PostResult>;
   thread(user: SessionUser, token: string, messageId: string): Promise<{ root: Message; replies: Message[] }>;
   edit(user: SessionUser, token: string, messageId: string, parts: Part[]): Promise<Message>;
@@ -98,6 +138,7 @@ export function toMessageDto(
     replyAuthors: stats?.authors ?? [],
     reactions: reactions ?? [],
     context: row.context ?? null,
+    agent: row.agentMeta ?? null,
     clientMessageId: row.clientMessageId,
     createdAt: row.createdAt.toISOString(),
     editedAt: row.editedAt?.toISOString() ?? null,
@@ -173,6 +214,46 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     return { msg, chat };
   }
 
+  async function publishCreated(row: MessageRow): Promise<Message> {
+    const message = await hydrateOne(row);
+    publish(chatTopic(row.chatId), { type: "message.created", topic: chatTopic(row.chatId), message });
+    if (row.threadRootId) await publishRootUpdate(row.threadRootId);
+    return message;
+  }
+
+  const agentPort: AgentChatPort = {
+    async createReply({ chatId, threadRootId, parts, agentMeta }) {
+      const { message: row } = await repo.insertMessage({
+        chatId,
+        clientMessageId: null,
+        authorKind: "agent",
+        authorUid: null,
+        authorName: AGENT_NAME,
+        authorHandle: AGENT_HANDLE,
+        parts,
+        threadRootId,
+        anchorOperatorId: null,
+        anchorLabel: null,
+        alsoToChannel: false,
+        context: null,
+        agentMeta,
+        createdAt: now(),
+      });
+      return publishCreated(row);
+    },
+
+    async updateReply(messageId, patch) {
+      const row = await repo.updateAgentMessage(messageId, patch);
+      const message = await hydrateOne(row);
+      publish(chatTopic(row.chatId), { type: "message.updated", topic: chatTopic(row.chatId), message });
+      return message;
+    },
+
+    publishDelta(chatId, messageId, textDelta) {
+      publish(chatTopic(chatId), { type: "message.delta", topic: chatTopic(chatId), chatId, messageId, textDelta });
+    },
+  };
+
   function assertAuthor(user: SessionUser, msg: MessageRow) {
     if (msg.authorKind !== "user" || msg.authorUid !== user.uid) {
       throw new ServiceError(403, "forbidden", "Only the author can change this message");
@@ -180,6 +261,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
   }
 
   return {
+    agent: agentPort,
+
     async checkWorkflow(user, token, wid) {
       await access.check(user, token, wid);
     },
@@ -282,7 +365,29 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
       publish(chatTopic(chatId), { type: "message.created", topic: chatTopic(chatId), message });
       if (row.threadRootId) await publishRootUpdate(row.threadRootId);
+      if (deps.agent && req.parts.some(isAgentMention)) {
+        deps.agent.onMention({
+          chatId,
+          wid: chat.wid,
+          trigger: message,
+          invokedBy: { uid: user.uid, name: user.name || user.email },
+          token,
+        });
+      }
       return { message, created: true };
+    },
+
+    async cancelTurn(user, token, turnId) {
+      // Intentional: any member with access to the workflow may stop a turn. Chats are shared, so anyone who can
+      // see the agent answering can also stop it, not only the person who mentioned the agent.
+      const hooks = deps.agent;
+      const wid = hooks ? await hooks.turnWid(turnId) : null;
+      if (!hooks || wid === null) throw new ServiceError(404, "not_found", "Turn not found");
+      await access.check(user, token, wid);
+      const outcome = await hooks.cancel(turnId, user.uid);
+      if (outcome === "unknown") throw new ServiceError(404, "not_found", "Turn not found");
+      if (outcome === "finished") throw new ServiceError(409, "conflict", "The turn already finished");
+      return "cancelled";
     },
 
     async thread(user, token, messageId) {

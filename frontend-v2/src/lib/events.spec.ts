@@ -246,3 +246,27 @@ describe("eventsUrl", () => {
     expect(eventsUrl({ protocol: "https:", host: "texera.example" })).toBe("wss://texera.example/api/v2/events");
   });
 });
+
+describe("message.delta frames", () => {
+  beforeEach(() => {
+    FakeSocket.instances = [];
+  });
+
+  it("parses delta frames and delivers them", () => {
+    const { frames } = setup();
+    latest().open();
+    latest().receive(
+      JSON.stringify({ type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1", textDelta: "Hi" }),
+    );
+    expect(frames).toEqual([
+      { type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1", textDelta: "Hi" },
+    ]);
+  });
+
+  it("drops a delta frame without a textDelta", () => {
+    const { frames } = setup();
+    latest().open();
+    latest().receive(JSON.stringify({ type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1" }));
+    expect(frames).toEqual([]);
+  });
+});

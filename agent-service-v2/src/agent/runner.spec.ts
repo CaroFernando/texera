@@ -1,0 +1,662 @@
+import { describe, expect, it } from "vitest";
+import { APICallError } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import {
+  chatTopic,
+  MAX_MESSAGE_LENGTH,
+  MAX_TEXT_LENGTH,
+  type Message,
+  type Part,
+  type ServerFrame,
+  type WorkflowContent,
+} from "@texera-v2/protocol";
+import { createTestChat, makeUser } from "../chat/testkit";
+import { createMemoryChangeStore } from "../ledger/store";
+import { createMetadataService } from "../texera/metadata";
+import { CATALOG_FIXTURE, operator, sleep, streamFor, waitFor, workflow } from "./fixtures";
+import {
+  capParts,
+  createAgentRunner,
+  safeErr,
+  replyThreadRoot,
+  STREAM_TEXT_CAP,
+  textToParts,
+  type AgentRunner,
+} from "./runner";
+import { createMemoryAgentStore } from "./store";
+
+const silent = { info() {}, error() {} };
+const MENTION: Part = { type: "mention", target: { kind: "agent", handle: "texera", name: "Texera" } };
+const TERMINAL = ["done", "failed", "cancelled"];
+
+interface SetupOptions {
+  streams?: ReturnType<typeof streamFor>[];
+  doStream?: () => Promise<never>;
+  content?: WorkflowContent;
+  workflowError?: string;
+  /** Holds the workflow load until released, to cancel a turn while it is being prepared. */
+  workflowGate?: Promise<void>;
+  /** Makes this many final (parts + done) reply updates fail once each. */
+  failFinalUpdates?: number;
+  /** Holds reply creation until released, to cancel a turn while its setup is still running. */
+  holdReply?: Promise<void>;
+}
+
+async function setup(opts: SetupOptions = {}) {
+  let runner!: AgentRunner;
+  let failures = opts.failFinalUpdates ?? 0;
+  let createdTurnId = "";
+  const t = createTestChat({
+    agent: {
+      onMention: ({ trigger, ...rest }) => {
+        void runner.enqueue({ ...rest, triggerMessage: trigger });
+      },
+      turnWid: turnId => runner.turnWid(turnId),
+      cancel: turnId => runner.cancel(turnId),
+    },
+  });
+  const store = createMemoryAgentStore();
+  const ledger = createMemoryChangeStore();
+  const model = new MockLanguageModelV4({
+    doStream: opts.doStream ?? opts.streams ?? [],
+  });
+  const content = opts.content ?? workflow([operator("op-1", "Filter", { predicate: "a > 1" })]);
+  const catalog = createMetadataService("http://texera.test", {
+    fetchImpl: (async () => new Response(JSON.stringify(CATALOG_FIXTURE))) as typeof fetch,
+  });
+  runner = createAgentRunner({
+    chat: {
+      ...t.service.agent,
+      createReply: async input => {
+        createdTurnId = input.agentMeta.turnId;
+        if (opts.holdReply) await opts.holdReply;
+        return t.service.agent.createReply(input);
+      },
+      updateReply: (id, patch) => {
+        if (failures > 0 && patch.parts !== undefined && patch.agentMeta.status === "done") {
+          failures--;
+          return Promise.reject(new Error("database went away"));
+        }
+        return t.service.agent.updateReply(id, patch);
+      },
+    },
+    repo: t.repo,
+    store,
+    ledger,
+    workflow: async () => {
+      if (opts.workflowGate) await opts.workflowGate;
+      if (opts.workflowError) throw new Error(opts.workflowError);
+      return content;
+    },
+    catalog,
+    model: () => model,
+    modelId: "test-model",
+    maxSteps: 5,
+    contextChars: 120_000,
+    logger: silent,
+  });
+
+  const alice = await makeUser(1, "alice");
+  const chatId = (await t.service.listChats(alice.user, alice.token, 7))[0].id;
+  const frames: ServerFrame[] = [];
+  t.hub.subscribe(chatTopic(chatId), { send: f => void frames.push(f) });
+
+  const post = (parts: Part[], extra: { threadRootId?: string; anchor?: { operatorId: string; label: string } } = {}) =>
+    t.service.post(alice.user, alice.token, chatId, { clientMessageId: crypto.randomUUID(), parts, ...extra });
+  // Latest state of every agent message, read from the frames (thread replies are not in the channel listing).
+  const agentReplies = async (): Promise<Message[]> => {
+    const latest = new Map<string, Message>();
+    for (const f of frames) {
+      if ((f.type === "message.created" || f.type === "message.updated") && f.message.author.kind === "agent") {
+        latest.set(f.message.id, f.message);
+      }
+    }
+    return [...latest.values()];
+  };
+  const waitTerminal = (count = 1) =>
+    waitFor(async () => {
+      const done = (await agentReplies()).filter(m => TERMINAL.includes(m.agent?.status ?? ""));
+      return done.length >= count;
+    });
+
+  return {
+    t,
+    store,
+    ledger,
+    model,
+    runner,
+    chatId,
+    frames,
+    post,
+    agentReplies,
+    waitTerminal,
+    token: alice.token,
+    user: alice.user,
+    /** The turn id the runner gave the reply being created (empty until one is). */
+    replyTurnId: () => createdTurnId,
+  };
+}
+
+const text = (value: string): Part[] => [{ type: "text", text: value }];
+
+describe("textToParts", () => {
+  it("turns known operator refs into operatorRef parts and unknown ids into plain text", () => {
+    const labels = new Map([["op-1", "Filter"]]);
+    expect(textToParts("Use [[op:op-1]] and [[op:ghost]].", labels)).toEqual([
+      { type: "text", text: "Use " },
+      { type: "operatorRef", operatorId: "op-1", label: "Filter" },
+      { type: "text", text: " and #ghost." },
+    ]);
+  });
+});
+
+describe("replyThreadRoot", () => {
+  const base = { id: "m1", threadRootId: null, anchor: null } as unknown as Message;
+  it("drops an operator name the model repeats right after its chip", () => {
+    const labels = new Map([
+      ["op-1", "CSV File Scan"],
+      ["op-2", "Sort"],
+    ]);
+    expect(textToParts("[[op:op-1]] CSV File Scan reads the file.", labels)).toEqual([
+      { type: "operatorRef", operatorId: "op-1", label: "CSV File Scan" },
+      { type: "text", text: " reads the file." },
+    ]);
+    expect(textToParts("Then **[[op:op-2]]** `Sort` orders it.", labels)).toEqual([
+      { type: "text", text: "Then **" },
+      { type: "operatorRef", operatorId: "op-2", label: "Sort" },
+      { type: "text", text: "** orders it." },
+    ]);
+    // Not a repeat: a different word, or the name as a prefix of a longer word.
+    expect(textToParts("[[op:op-2]] sorts by score; [[op:op-2]] Sorted", labels)).toEqual([
+      { type: "operatorRef", operatorId: "op-2", label: "Sort" },
+      { type: "text", text: " sorts by score; " },
+      { type: "operatorRef", operatorId: "op-2", label: "Sort" },
+      { type: "text", text: " Sorted" },
+    ]);
+  });
+
+  it("keeps thread replies in their thread, threads anchored comments, and leaves channel posts top level", () => {
+    expect(replyThreadRoot({ ...base, threadRootId: "root" })).toBe("root");
+    expect(replyThreadRoot({ ...base, anchor: { operatorId: "op-1", label: "Filter" } })).toBe("m1");
+    expect(replyThreadRoot(base)).toBeNull();
+  });
+});
+
+describe("agent runner", () => {
+  it("a channel mention starts a turn; frames go created, working, delta, done; the answer has steps and an operator ref", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({ toolCall: { id: "c1", name: "getOperator", input: { operatorId: "op-1" } } }),
+        streamFor({ text: ["[[op:op-1]] keeps ", "rows where a > 1."] }),
+      ],
+    });
+    await s.post([...text("Why are rows missing? "), MENTION]);
+    await s.waitTerminal();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.author).toEqual({ kind: "agent", handle: "texera", name: "Texera" });
+    expect(reply.threadRootId).toBeNull();
+    expect(reply.agent).toMatchObject({ status: "done", model: "test-model" });
+    expect(reply.agent?.steps).toEqual([
+      {
+        id: "c1",
+        kind: "tool",
+        label: "Looked at Filter",
+        toolName: "getOperator",
+        operatorIds: ["op-1"],
+        state: "done",
+      },
+    ]);
+    expect(reply.parts).toEqual([
+      { type: "operatorRef", operatorId: "op-1", label: "Filter" },
+      { type: "text", text: " keeps rows where a > 1." },
+    ]);
+
+    const mine = s.frames.filter(
+      f => (f.type === "message.created" || f.type === "message.updated") && f.message.id === reply.id,
+    );
+    const kinds = s.frames.map(f => {
+      if (f.type === "message.delta") return `delta:${f.messageId === reply.id ? "reply" : "other"}`;
+      if (f.type === "message.created" || f.type === "message.updated")
+        return `${f.type}:${f.message.agent?.status ?? ""}`;
+      return f.type;
+    });
+    expect(mine[0].type).toBe("message.created");
+    const idx = (k: string) => kinds.indexOf(k);
+    expect(idx("message.created:thinking")).toBeGreaterThanOrEqual(0);
+    expect(idx("message.updated:working")).toBeGreaterThan(idx("message.created:thinking"));
+    expect(idx("delta:reply")).toBeGreaterThan(idx("message.updated:working"));
+    expect(idx("message.updated:done")).toBeGreaterThan(idx("delta:reply"));
+    const deltas = s.frames
+      .filter((f): f is Extract<ServerFrame, { type: "message.delta" }> => f.type === "message.delta")
+      .map(f => f.textDelta)
+      .join("");
+    expect(deltas).toBe("[[op:op-1]] keeps rows where a > 1.");
+
+    // The model saw the workflow outline and the trigger message.
+    const prompt = JSON.stringify(s.model.doStreamCalls[0].prompt);
+    expect(prompt).toContain("[op-1] Filter");
+    expect(prompt).toContain("Why are rows missing?");
+  });
+
+  it("a short line written right before a tool call becomes a note step, not part of the answer", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          text: ["Let me check ", "the filter."],
+          toolCall: { id: "c1", name: "getOperator", input: { operatorId: "op-1" } },
+        }),
+        streamFor({ text: ["It keeps rows where a > 1."] }),
+      ],
+    });
+    await s.post([...text("What does the filter do? "), MENTION]);
+    await s.waitTerminal();
+    const [reply] = await s.agentReplies();
+    expect(reply.parts).toEqual([{ type: "text", text: "It keeps rows where a > 1." }]);
+    expect(reply.agent?.steps.map(st => [st.kind, st.label])).toEqual([
+      ["note", "Let me check the filter."],
+      ["tool", "Looked at Filter"],
+    ]);
+    // The held-back line was never streamed as answer text.
+    const streamed = s.frames.flatMap(f => (f.type === "message.delta" ? [f.textDelta] : [])).join("");
+    expect(streamed).toBe("It keeps rows where a > 1.");
+  });
+
+  it("long text before a tool call stays in the answer, and the text after it starts a new paragraph", async () => {
+    const intro = "The workflow reads a CSV of students and filters it. ".repeat(6).trim();
+    const s = await setup({
+      streams: [
+        streamFor({ text: [intro], toolCall: { id: "c1", name: "getOperator", input: { operatorId: "op-1" } } }),
+        streamFor({ text: ["It keeps rows where a > 1."] }),
+      ],
+    });
+    await s.post([...text("Explain "), MENTION]);
+    await s.waitTerminal();
+    const [reply] = await s.agentReplies();
+    expect(reply.parts).toEqual([{ type: "text", text: `${intro}\n\nIt keeps rows where a > 1.` }]);
+    expect(reply.agent?.steps.map(st => st.kind)).toEqual(["tool"]);
+  });
+
+  it("a mention in a thread is answered in that thread, with the thread in context", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["Yes, the predicate is wrong."] })] });
+    const root = (await s.post(text("Rows look wrong"))).message;
+    await s.post(text("Ben: check the predicate"), { threadRootId: root.id });
+    await s.post([...text("@Texera is it? "), MENTION], { threadRootId: root.id });
+    await s.waitTerminal();
+
+    const reply = (await s.agentReplies())[0];
+    expect(reply.threadRootId).toBe(root.id);
+    const prompt = JSON.stringify(s.model.doStreamCalls[0].prompt);
+    expect(prompt).toContain("Rows look wrong");
+    expect(prompt).toContain("check the predicate");
+  });
+
+  it("a mention on an anchored comment is answered in the comment's thread", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["Looks fine."] })] });
+    const comment = (
+      await s.post([...text("Is this filter ok? "), MENTION], {
+        anchor: { operatorId: "op-1", label: "Filter" },
+      })
+    ).message;
+    await s.waitTerminal();
+    const reply = (await s.agentReplies())[0];
+    expect(reply.threadRootId).toBe(comment.id);
+  });
+
+  it("a non-mention message starts no turn; the handle is matched case-insensitively", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["ok"] })] });
+    await s.post(text("just chatting"));
+    await sleep(30);
+    expect(await s.agentReplies()).toHaveLength(0);
+    expect(s.model.doStreamCalls).toHaveLength(0);
+
+    await s.post([{ type: "mention", target: { kind: "agent", handle: "TEXERA", name: "Texera" } }]);
+    await s.waitTerminal();
+    expect(await s.agentReplies()).toHaveLength(1);
+  });
+
+  it("turns in one chat run one at a time: the second waits and starts after the first ends", async () => {
+    const s = await setup({
+      streams: [streamFor({ text: ["first answer"] }, { chunkDelayInMs: 10 }), streamFor({ text: ["second answer"] })],
+    });
+    await s.post([...text("one "), MENTION]);
+    await s.post([...text("two "), MENTION]);
+    await s.waitTerminal(2);
+
+    const [first, second] = await s.agentReplies();
+    expect(second.agent?.status).toBe("done");
+    const createdSecond = s.frames
+      .flatMap(f => (f.type === "message.created" ? [f.message] : []))
+      .find(m => m.id === second.id);
+    expect(createdSecond?.agent?.status).toBe("queued");
+
+    const turnA = await s.store.getTurn(first.agent!.turnId);
+    const turnB = await s.store.getTurn(second.agent!.turnId);
+    expect(turnB!.startedAt!.getTime()).toBeGreaterThanOrEqual(turnA!.endedAt!.getTime());
+    expect(s.model.doStreamCalls).toHaveLength(2);
+  });
+
+  it("cancel mid-stream ends the turn as cancelled and keeps the partial text", async () => {
+    const deltas = Array.from({ length: 40 }, (_, i) => `part${i} of a long answer that streams. `);
+    const s = await setup({ streams: [streamFor({ text: deltas }, { chunkDelayInMs: 15 })] });
+    await s.post([...text("long one "), MENTION]);
+    await waitFor(() => s.frames.some(f => f.type === "message.delta"));
+
+    const [reply] = await s.agentReplies();
+    const turnId = reply.agent!.turnId;
+    expect(await s.runner.cancel(turnId)).toBe("cancelled");
+    await s.waitTerminal();
+
+    const [after] = await s.agentReplies();
+    expect(after.agent?.status).toBe("cancelled");
+    const partial = after.parts.map(p => (p.type === "text" ? p.text : "")).join("");
+    expect(partial).toContain("part0 ");
+    expect(partial.length).toBeLessThan(deltas.join("").length);
+    expect((await s.store.getTurn(turnId))?.status).toBe("cancelled");
+    expect(await s.runner.cancel(turnId)).toBe("finished");
+  });
+
+  it("cancelling a turn this process no longer runs ends it in storage and on its reply", async () => {
+    const s = await setup();
+    const reply = await s.t.service.agent.createReply({
+      chatId: s.chatId,
+      threadRootId: null,
+      parts: [],
+      agentMeta: { turnId: "stale", status: "thinking", steps: [] },
+    });
+    const turnId = await s.store.insertTurn({
+      chatId: s.chatId,
+      wid: 7,
+      agentHandle: "texera",
+      triggerMessageId: null,
+      invokedByUid: 1,
+      status: "thinking",
+      model: "test-model",
+    });
+    await s.store.updateTurn(turnId, { replyMessageId: reply.id });
+
+    expect(await s.runner.cancel(turnId)).toBe("cancelled");
+    expect((await s.store.getTurn(turnId))?.status).toBe("cancelled");
+    const latest = (await s.agentReplies()).find(m => m.id === reply.id);
+    expect(latest?.agent?.status).toBe("cancelled");
+    expect(await s.runner.cancel(turnId)).toBe("finished");
+  });
+
+  it("every mid-turn update carries the text streamed so far", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          text: ["Let me check. "],
+          toolCall: { id: "c1", name: "getOperator", input: { operatorId: "op-1" } },
+        }),
+        streamFor({ text: ["It is fine. ".repeat(30), "Done."] }),
+      ],
+    });
+    await s.post([...text("check "), MENTION]);
+    await s.waitTerminal();
+
+    const [reply] = await s.agentReplies();
+    let streamed = "";
+    let updates = 0;
+    for (const f of s.frames) {
+      if (f.type === "message.delta" && f.messageId === reply.id) streamed += f.textDelta;
+      if ((f.type === "message.updated" || f.type === "message.created") && f.message.id === reply.id) {
+        const partsText = f.message.parts.map(p => (p.type === "text" ? p.text : "")).join("");
+        expect(partsText).toBe(streamed);
+        if (f.type === "message.updated") updates++;
+      }
+    }
+    expect(updates).toBeGreaterThan(2);
+    expect(streamed).toBe(`${"It is fine. ".repeat(30)}Done.`);
+  });
+
+  it("provider error details stay out of every frame and message; only the turn row keeps them", async () => {
+    const s = await setup({
+      doStream: async () => {
+        throw new APICallError({
+          message: "Unauthorized for key sk-secret123",
+          url: "http://llm.test/v1/chat/completions",
+          requestBodyValues: {},
+          statusCode: 401,
+          isRetryable: false,
+        });
+      },
+    });
+    await s.post([...text("hi "), MENTION]);
+    await s.waitTerminal();
+
+    expect(JSON.stringify(s.frames)).not.toContain("sk-secret123");
+    const [reply] = await s.agentReplies();
+    expect(JSON.stringify(reply)).not.toContain("sk-secret123");
+    expect(reply.agent?.error).toBe("llm_error");
+    expect((await s.store.getTurn(reply.agent!.turnId))?.error).toContain("sk-secret123");
+  });
+
+  it("the startup sweep fails turns a previous process left active, on the turn and on its reply", async () => {
+    const s = await setup();
+    const reply = await s.t.service.agent.createReply({
+      chatId: s.chatId,
+      threadRootId: null,
+      parts: [],
+      agentMeta: {
+        turnId: "stale",
+        status: "working",
+        steps: [{ id: "c1", kind: "tool", label: "Reading", state: "running" }],
+      },
+    });
+    const active = await s.store.insertTurn({
+      chatId: s.chatId,
+      wid: 7,
+      agentHandle: "texera",
+      triggerMessageId: null,
+      invokedByUid: 1,
+      status: "working",
+      model: "test-model",
+    });
+    await s.store.updateTurn(active, { replyMessageId: reply.id });
+    const finished = await s.store.insertTurn({
+      chatId: s.chatId,
+      wid: 7,
+      agentHandle: "texera",
+      triggerMessageId: null,
+      invokedByUid: 1,
+      status: "done",
+      model: "test-model",
+    });
+
+    expect(await s.runner.sweepInterrupted()).toBe(1);
+    expect(await s.store.getTurn(active)).toMatchObject({ status: "failed", error: "interrupted" });
+    expect((await s.store.getTurn(finished))?.status).toBe("done");
+    const latest = (await s.agentReplies()).find(m => m.id === reply.id);
+    expect(latest?.agent).toMatchObject({ status: "failed", error: "interrupted" });
+    expect(latest?.agent?.steps[0].state).toBe("error");
+  });
+
+  it("two enqueues without awaiting: the second is queued and runs after the first", async () => {
+    const s = await setup({
+      streams: [streamFor({ text: ["first"] }, { chunkDelayInMs: 10 }), streamFor({ text: ["second"] })],
+    });
+    const m1 = (await s.post(text("one"))).message;
+    const m2 = (await s.post(text("two"))).message;
+    const invokedBy = { uid: 1, name: "alice" };
+    const p1 = s.runner.enqueue({ chatId: s.chatId, wid: 7, triggerMessage: m1, invokedBy, token: s.token });
+    const p2 = s.runner.enqueue({ chatId: s.chatId, wid: 7, triggerMessage: m2, invokedBy, token: s.token });
+    const [t1, t2] = await Promise.all([p1, p2]);
+    await s.waitTerminal(2);
+
+    const created = s.frames.flatMap(f => (f.type === "message.created" ? [f.message] : []));
+    expect(created.find(m => m.agent?.turnId === t1)?.agent?.status).toBe("thinking");
+    expect(created.find(m => m.agent?.turnId === t2)?.agent?.status).toBe("queued");
+    const a = await s.store.getTurn(t1);
+    const b = await s.store.getTurn(t2);
+    expect(b!.startedAt!.getTime()).toBeGreaterThanOrEqual(a!.endedAt!.getTime());
+    expect(s.model.doStreamCalls).toHaveLength(2);
+  });
+
+  it("a provider failure ends the turn as failed with a friendly message and a short error", async () => {
+    const s = await setup({
+      doStream: async () => {
+        throw new APICallError({
+          message: "Unauthorized",
+          url: "http://llm.test/v1/chat/completions",
+          requestBodyValues: {},
+          statusCode: 401,
+          isRetryable: false,
+        });
+      },
+    });
+    await s.post([...text("hi "), MENTION]);
+    await s.waitTerminal();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("failed");
+    expect(reply.agent?.error).toBe("llm_error");
+    expect(reply.parts).toEqual([
+      { type: "text", text: "I couldn't reach the language model. Please check the LLM settings and try again." },
+    ]);
+  });
+
+  it("a workflow that cannot be loaded does not stop the answer; the outline says it is unavailable", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["I can only guess."] })], workflowError: "Texera is down" });
+    await s.post([...text("what is in the flow? "), MENTION]);
+    await s.waitTerminal();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("done");
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain("(unavailable: Texera is down)");
+  });
+
+  it("after a turn the agent's last-seen marker moves to the newest change", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["noted"] })] });
+    const at = new Date("2026-12-01T09:00:00Z");
+    const id = await s.ledger.insert({
+      wid: 7,
+      authorKind: "user",
+      authorUid: 1,
+      authorName: "Ana",
+      op: "setProperties",
+      entityId: "op-1",
+      before: { predicate: "a > 1" },
+      after: { predicate: "a > 2" },
+      createdAt: at,
+      updatedAt: at,
+    });
+    await s.post([...text("what changed? "), MENTION]);
+    await s.waitTerminal();
+    const { chatId } = s;
+    expect(await s.store.getLastSeen(chatId, "texera")).toBe(id);
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain(
+      'Ana changed Filter predicate: \\"a > 1\\" → \\"a > 2\\"',
+    );
+  });
+});
+
+describe("text caps", () => {
+  it("splits text into parts of at most MAX_TEXT_LENGTH and cuts the total at MAX_MESSAGE_LENGTH with an ellipsis", () => {
+    const parts = textToParts("a".repeat(MAX_MESSAGE_LENGTH + 500), new Map());
+    const total = parts.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
+    expect(total).toBe(MAX_MESSAGE_LENGTH);
+    expect(parts.every(p => p.type !== "text" || p.text.length <= MAX_TEXT_LENGTH)).toBe(true);
+    const last = parts[parts.length - 1];
+    expect(last.type === "text" && last.text.endsWith("…")).toBe(true);
+  });
+
+  it("splits a long text into several parts and keeps short ones whole", () => {
+    expect(textToParts("b".repeat(MAX_TEXT_LENGTH + 10), new Map())).toHaveLength(2);
+    expect(capParts([{ type: "text", text: "short" }])).toEqual([{ type: "text", text: "short" }]);
+  });
+});
+
+describe("hardening", () => {
+  it("cancel during prepare ends the turn as cancelled and never calls the model", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const s = await setup({ streams: [streamFor({ text: ["never sent"] })], workflowGate: gate });
+    await s.post([...text("hold on "), MENTION]);
+    await waitFor(async () => (await s.agentReplies()).length > 0);
+    const [reply] = await s.agentReplies();
+    expect(await s.runner.cancel(reply.agent!.turnId)).toBe("cancelled");
+    release();
+    await s.waitTerminal();
+
+    const [after] = await s.agentReplies();
+    expect(after.agent?.status).toBe("cancelled");
+    expect(s.model.doStreamCalls).toHaveLength(0);
+  });
+
+  it("a final save that fails once is retried without steps, the final text survives, and the process carries on", async () => {
+    const s = await setup({
+      streams: [streamFor({ text: ["final answer"] }), streamFor({ text: ["again"] })],
+      failFinalUpdates: 1,
+    });
+    await s.post([...text("hi "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("done");
+    expect(reply.parts).toEqual([{ type: "text", text: "final answer" }]);
+    expect((await s.store.getTurn(reply.agent!.turnId))?.status).toBe("done");
+
+    // The same process keeps answering after the failure.
+    await s.post([...text("again "), MENTION]);
+    await s.waitTerminal(2);
+    expect((await s.agentReplies()).map(m => m.agent?.status)).toEqual(["done", "done"]);
+  });
+
+  it("streamed text is capped; the cut is marked with an ellipsis", async () => {
+    const big = "x".repeat(30_000);
+    const s = await setup({ streams: [streamFor({ text: [big, big, big] })] });
+    await s.post([...text("long "), MENTION]);
+    await s.waitTerminal();
+
+    const published = s.frames.flatMap(f => (f.type === "message.delta" ? [f.textDelta] : [])).join("");
+    expect(published.length).toBeLessThanOrEqual(STREAM_TEXT_CAP + 1);
+    const [reply] = await s.agentReplies();
+    const finalText = reply.parts.map(p => (p.type === "text" ? p.text : "")).join("");
+    expect(finalText.length).toBeLessThanOrEqual(20_000);
+    expect(finalText.endsWith("…")).toBe(true);
+  });
+
+  it("safeErr keeps name, capped message, status and URL, and drops the request and response bodies", () => {
+    const err = new APICallError({
+      message: "Bad request " + "m".repeat(500),
+      url: "http://llm.test/v1",
+      requestBodyValues: { messages: [{ content: "CONFIDENTIAL CONVERSATION" }] },
+      statusCode: 400,
+      responseBody: "secret response",
+      isRetryable: false,
+    });
+    const logged = JSON.stringify(safeErr(err));
+    expect(logged).toContain("Bad request");
+    expect(logged).toContain("http://llm.test/v1");
+    expect(logged).toContain('"statusCode":400');
+    expect(logged).not.toContain("CONFIDENTIAL");
+    expect(logged).not.toContain("secret response");
+    expect(safeErr(err).message.length).toBeLessThanOrEqual(300);
+  });
+
+  it("cancel during enqueue setup (before the reply is linked) never calls the model", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => (release = resolve));
+    const s = await setup({ streams: [streamFor({ text: ["never sent"] })], holdReply: hold });
+    const trigger = (await s.post(text("plain message"))).message;
+    const done = s.runner.enqueue({
+      chatId: s.chatId,
+      wid: 7,
+      triggerMessage: trigger,
+      invokedBy: { uid: 1, name: "alice" },
+      token: s.token,
+    });
+    await waitFor(() => s.replyTurnId() !== "");
+    expect(await s.runner.cancel(s.replyTurnId())).toBe("cancelled");
+    release();
+    await done;
+    await s.runner.idle();
+
+    expect(s.model.doStreamCalls).toHaveLength(0);
+    expect((await s.store.getTurn(s.replyTurnId()))?.status).toBe("cancelled");
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("cancelled");
+  });
+});

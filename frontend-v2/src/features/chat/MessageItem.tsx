@@ -2,10 +2,14 @@ import { useState } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { partsText } from "@texera-v2/protocol";
 import { MoreHorizontal, MessageSquare } from "lucide-react";
+import { isAgentActive } from "@texera-v2/protocol";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { formatTime } from "./format";
+import { AgentSteps } from "./AgentSteps";
+import { AgentText } from "./AgentText";
+import { agentErrorText } from "./agent-errors";
 import { OperatorChip, Parts, type OperatorHandlers } from "./Parts";
 
 const QUICK_REACTIONS = ["👍", "💡", "👀"] as const;
@@ -19,6 +23,8 @@ export interface MessageItemProps extends OperatorHandlers {
   onOpenThread?: () => void;
   onEdit?: (parts: Part[]) => void;
   onDelete?: () => void;
+  /** Agent replies only: stops the running turn. */
+  onStopAgent?: (turnId: string) => void;
   /** Show "commented on <operator>" for anchored comment threads. Default true. */
   showAnchor?: boolean;
   /** Show the "N replies" row for thread roots. Default true. */
@@ -36,6 +42,7 @@ export function MessageItem({
   onOpenThread,
   onEdit,
   onDelete,
+  onStopAgent,
   showAnchor = true,
   showThreadSummary = true,
 }: MessageItemProps) {
@@ -56,6 +63,8 @@ export function MessageItem({
   // Optimistic messages carry a "temp:" id until the server confirms them.
   const pending = message.id.startsWith("temp:");
   const isAgent = message.author.kind === "agent";
+  const agentMeta = isAgent && message.agent ? message.agent : null;
+  const hasText = message.parts.some(p => p.type === "text" && p.text.length > 0);
   const name = message.author.name;
   const isOwn = message.author.kind === "user" && message.author.uid === meUid;
   const canEdit = isOwn && !deleted && onEdit !== undefined;
@@ -106,6 +115,14 @@ export function MessageItem({
           </div>
         )}
 
+        {agentMeta && !deleted && (
+          <AgentSteps
+            agent={agentMeta}
+            onStop={onStopAgent && isAgentActive(agentMeta.status) ? () => onStopAgent(agentMeta.turnId) : undefined}
+            {...handlers}
+          />
+        )}
+
         {showAnchor && message.anchor && (
           <div className="text-[12px] text-ink-3">
             commented on{" "}
@@ -143,6 +160,22 @@ export function MessageItem({
                 Cancel
               </Button>
             </div>
+          </div>
+        ) : agentMeta ? (
+          <div className="text-[13.5px] leading-relaxed text-ink">
+            <AgentText
+              parts={message.parts}
+              caret={
+                agentMeta.status === "thinking" || agentMeta.status === "working" || agentMeta.status === "streaming"
+              }
+              {...handlers}
+            />
+            {agentMeta.status === "failed" && !hasText && (
+              <p role="alert" className="text-[12.5px] text-err">
+                {agentErrorText(agentMeta.error)}
+              </p>
+            )}
+            {agentMeta.status === "cancelled" && <p className="text-[12.5px] text-ink-3 italic">Stopped.</p>}
           </div>
         ) : (
           <div className="text-[13.5px] leading-relaxed text-ink">

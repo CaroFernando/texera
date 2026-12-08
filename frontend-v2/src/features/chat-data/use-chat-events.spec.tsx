@@ -226,3 +226,31 @@ describe("useChatEvents reconnect", () => {
     ]);
   });
 });
+
+describe("useChatEvents message.delta", () => {
+  it("applies streamed text to the channel cache", () => {
+    const client = new QueryClient();
+    client.setQueryData(queryKeys.channel("c1"), {
+      pages: [
+        [
+          makeMessage({
+            id: "a1",
+            author: { kind: "agent", handle: "texera", name: "Texera" },
+            agent: { turnId: "t1", status: "streaming", steps: [] },
+            parts: [{ type: "text", text: "Hel" }],
+          }),
+        ],
+      ],
+      pageParams: [undefined],
+    });
+    renderHook(() => useChatEvents({ wid: 7, chatIds: ["c1"], activeChatId: "c1" }), { wrapper: wrapperFor(client) });
+    act(() => socket().open());
+
+    act(() =>
+      socket().receive({ type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1", textDelta: "lo" }),
+    );
+
+    const data = client.getQueryData<InfiniteData<Message[], string | undefined>>(queryKeys.channel("c1"))!;
+    expect(data.pages.flat()[0]!.parts).toEqual([{ type: "text", text: "Hello" }]);
+  });
+});

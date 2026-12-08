@@ -16,6 +16,7 @@ export interface MessageListProps extends OperatorHandlers {
   onOpenThread?: (messageId: string) => void;
   onEdit?: (messageId: string, parts: Part[]) => void;
   onDelete?: (messageId: string) => void;
+  onStopAgent?: (turnId: string) => void;
   onLoadOlder?: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
@@ -42,6 +43,7 @@ export function MessageList({
   onOpenThread,
   onEdit,
   onDelete,
+  onStopAgent,
   onLoadOlder,
   hasOlder = false,
   loadingOlder = false,
@@ -103,6 +105,7 @@ export function MessageList({
             onOpenThread={onOpenThread ? () => onOpenThread(message.id) : undefined}
             onEdit={onEdit ? parts => onEdit(message.id, parts) : undefined}
             onDelete={onDelete ? () => onDelete(message.id) : undefined}
+            onStopAgent={onStopAgent}
           />
         </Fragment>
       ))}

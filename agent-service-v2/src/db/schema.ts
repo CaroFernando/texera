@@ -145,6 +145,8 @@ export const message = v2Schema.table(
     anchorLabel: text("anchor_label"),
     alsoToChannel: boolean("also_to_channel").notNull().default(false),
     context: jsonb("context"),
+    /** Agent replies: { turnId, status, steps, model?, error? } */
+    agentMeta: jsonb("agent_meta"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     editedAt: timestamp("edited_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -180,4 +182,59 @@ export const chatMember = v2Schema.table(
     lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull().defaultNow(),
   },
   table => [primaryKey({ columns: [table.chatId, table.uid] })],
+);
+
+/* ------------------------------------------------------------------ agent (M4) ------------------------------------------------------------------ */
+
+/** One agent invocation (spec 04 "Turn lifecycle"). */
+export const agentTurn = v2Schema.table(
+  "agent_turn",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    wid: integer("wid").notNull(),
+    agentHandle: text("agent_handle").notNull(),
+    triggerMessageId: uuid("trigger_message_id"),
+    replyMessageId: uuid("reply_message_id"),
+    invokedByUid: integer("invoked_by_uid").notNull(),
+    status: text("status").notNull(),
+    model: text("model").notNull(),
+    usage: jsonb("usage"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  table => [index("agent_turn_chat_idx").on(table.chatId, table.createdAt)],
+);
+
+/** Rolling summary of older chat messages, so long chats fit the model context (spec 04 "Compaction"). */
+export const chatSummary = v2Schema.table(
+  "chat_summary",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    coversThroughCreatedAt: timestamp("covers_through_created_at", { withTimezone: true }).notNull(),
+    coversThroughId: uuid("covers_through_id").notNull(),
+    text: text("text").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [index("chat_summary_chat_idx").on(table.chatId, table.createdAt)],
+);
+
+/** Last change_event an agent has seen in a chat ("what changed since I last looked"). */
+export const agentLastSeen = v2Schema.table(
+  "agent_last_seen",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    agentHandle: text("agent_handle").notNull(),
+    lastChangeEventId: integer("last_change_event_id").notNull(),
+  },
+  table => [primaryKey({ columns: [table.chatId, table.agentHandle] })],
 );
