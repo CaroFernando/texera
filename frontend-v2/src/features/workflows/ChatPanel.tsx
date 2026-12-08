@@ -13,6 +13,8 @@ import {
   MessageList,
   PRIVATE_COMPOSER_PLACEHOLDER,
   PrivateChatIntro,
+  FollowUpChip,
+  ScheduledFollowUps,
   SuggestedPrompts,
   ThreadView,
   TypingIndicator,
@@ -28,6 +30,10 @@ import {
   useMarkRead,
   useSendMessage,
   useShareMessage,
+  useFollowUps,
+  useFollowUp,
+  useCancelFollowUp,
+  pendingFollowUps,
   useThread,
   useToggleReaction,
 } from "@/features/chat-data";
@@ -75,11 +81,30 @@ export interface ChatPanelProps {
   /** Scroll to and flash this message (a suggestion clicked on the canvas). */
   focusMessageId?: string | null;
   onFocusDone?(): void;
+  /** Scroll to a message (a scheduled follow-up's reply picked in the header list). */
+  onFocusMessage?(messageId: string): void;
+}
+
+/** The chip under an agent reply for one follow-up it scheduled (P3). */
+function FollowUpSlot({ chatId, id }: { chatId: string; id: string }) {
+  const followUp = useFollowUp(chatId, id);
+  const cancel = useCancelFollowUp();
+  if (!followUp) return null;
+  return (
+    <FollowUpChip
+      followUp={followUp}
+      onCancel={followUp.status === "pending" ? () => cancel.mutate(followUp.id) : undefined}
+      cancelling={cancel.isPending}
+    />
+  );
 }
 
 export function ChatPanel(props: ChatPanelProps) {
   const { wid, chats, activeChatId, onSelectChat, meUid, members, onlineUids } = props;
   const createChat = useCreateChat(wid);
+  const followUps = useFollowUps(activeChatId);
+  const cancelFollowUp = useCancelFollowUp();
+  const renderFollowUp = useCallback((id: string) => <FollowUpSlot chatId={activeChatId} id={id} />, [activeChatId]);
   const chat = chats.find(c => c.id === activeChatId);
   const header = (
     <ChannelHeader
@@ -88,6 +113,13 @@ export function ChatPanel(props: ChatPanelProps) {
       onSelectChat={onSelectChat}
       privateChat={props.privateChat}
       onOpenPrivate={props.onOpenPrivate}
+      scheduled={
+        <ScheduledFollowUps
+          followUps={pendingFollowUps(followUps.data ?? [])}
+          onCancel={id => cancelFollowUp.mutate(id)}
+          onOpen={f => f.messageId && props.onFocusMessage?.(f.messageId)}
+        />
+      }
       onCreateChat={title =>
         createChat.mutate(title, {
           onSuccess: c => onSelectChat(c.id),
@@ -114,9 +146,9 @@ export function ChatPanel(props: ChatPanelProps) {
   const pane = props.draftComment ? (
     <DraftCommentView {...props} chatTitle={chat?.title ?? "general"} />
   ) : props.threadRootId ? (
-    <ThreadPane {...props} chatTitle={chat?.title ?? "general"} />
+    <ThreadPane {...props} chatTitle={chat?.title ?? "general"} renderFollowUp={renderFollowUp} />
   ) : (
-    <ChannelPane {...props} header={header} meUid={meUid} />
+    <ChannelPane {...props} header={header} meUid={meUid} renderFollowUp={renderFollowUp} />
   );
   return <ChatImagesProvider resolve={resolveImage}>{pane}</ChatImagesProvider>;
 }
@@ -182,7 +214,7 @@ function ActionError({ error, onClose }: { error: string | null; onClose(): void
   );
 }
 
-function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
+function ChannelPane(props: ChatPanelProps & { header: React.ReactNode; renderFollowUp: (id: string) => ReactNode }) {
   const { activeChatId, meUid } = props;
   const channel = useChannel(activeChatId);
   const send = useSendMessage(activeChatId);
@@ -249,6 +281,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             hasOlder={channel.hasOlder}
             renderProposal={props.renderProposal}
             renderRun={props.renderRun}
+            renderFollowUp={props.renderFollowUp}
             onShare={onShare}
             shareTargetName={target?.title}
             sharedIds={sharedIds}
@@ -305,7 +338,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
   );
 }
 
-function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
+function ThreadPane(props: ChatPanelProps & { chatTitle: string; renderFollowUp: (id: string) => ReactNode }) {
   // May be a reply's id (a focused message): the server answers with its thread, replies go to the real root.
   const openedId = props.threadRootId!;
   const thread = useThread(openedId);
@@ -339,6 +372,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
           typingNames={typingNames(props.typing, props.activeChatId, rootId)}
           renderProposal={props.renderProposal}
           renderRun={props.renderRun}
+          renderFollowUp={props.renderFollowUp}
           focusMessageId={props.focusMessageId}
           onFocusDone={props.onFocusDone}
           {...actions}

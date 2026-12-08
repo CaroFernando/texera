@@ -83,6 +83,8 @@ export interface ChatServiceDeps {
   attachments?: Pick<AttachmentRepo, "get">;
   /** Tests only: skips the image check when no attachment store is wired. */
   allowUncheckedImages?: boolean;
+  /** Called after a chat was archived (follow-ups cancel their pending ones). Must not throw. */
+  onChatArchived?: (chatId: string) => void;
   now?: () => Date;
 }
 
@@ -131,6 +133,15 @@ export interface ChatService {
   markRead(user: SessionUser, token: string, chatId: string, at?: Date): Promise<void>;
   /** For the event socket: may this user receive events of `chat:<id>` or `workflow:<wid>`? */
   authorizeTopic(user: SessionUser, token: string, topic: string): Promise<boolean>;
+  /**
+   * The chat access rule for other modules (follow-ups): resolves with the chat when the user may use it, throws
+   * AccessError / ServiceError 404 (also for someone else's private chat) otherwise.
+   */
+  chatFor(
+    user: SessionUser,
+    token: string,
+    chatId: string,
+  ): Promise<{ id: string; wid: number; archived: boolean; visibility: "group" | "private" }>;
 }
 
 export function authorDto(row: MessageRow): MessageAuthor {
@@ -376,7 +387,13 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         throw err;
       }
       await publishChat("chat.updated", row);
+      if (patch.archived === true) deps.onChatArchived?.(chatId);
       return chatDto(row, user.uid);
+    },
+
+    async chatFor(user, token, chatId) {
+      const { chat } = await loadChatFor(user, token, chatId);
+      return { id: chat.id, wid: chat.wid, archived: chat.archivedAt !== null, visibility: chat.visibility };
     },
 
     async listMessages(user, token, chatId, opts) {

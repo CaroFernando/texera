@@ -366,6 +366,10 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             shareTarget={generalChat && !generalChat.archived ? generalChat : null}
             focusMessageId={focusMessageId}
             onFocusDone={() => setFocusMessageId(null)}
+            onFocusMessage={id => {
+              setThreadRootId(null);
+              setFocusMessageId(id);
+            }}
           />
         ) : (
           <div className="grid h-full place-items-center">

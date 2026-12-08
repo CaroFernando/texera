@@ -48,6 +48,11 @@ import { createDrizzleProposalRepo } from "./proposals/repo";
 import { proposalRoutes } from "./proposals/routes";
 import { createProposalService, type ProposalService } from "./proposals/service";
 import { createDraftBoard } from "./proposals/draft-board";
+import { createDrizzleFollowUpRepo } from "./followups/repo";
+import { createFollowUpService, type FollowUpService } from "./followups/service";
+import { followUpRoutes } from "./followups/routes";
+import { verifyToken } from "./auth/jwt";
+import { requireUser } from "./auth/middleware";
 import { createWorkflowWriter } from "./proposals/writer";
 import { createCuLister, createCuResolver, createRunExecutor } from "./runs/executor";
 import { createDrizzleRunRepo } from "./runs/repo";
@@ -98,11 +103,17 @@ async function main() {
   // The runner needs the chat service and the service needs the runner (mentions and cancel): the runner is
   // created right after the service and reached through this ref.
   const agentRef: { runner?: AgentRunner } = {};
+  const followUpRef: { service?: FollowUpService } = {};
   const chatService = createChatService({
     repo: chatRepo,
     access: accessChecker,
     hub: chatHub,
     attachments: attachmentRepo,
+    onChatArchived: chatId => {
+      followUpRef.service
+        ?.onChatArchived(chatId)
+        .catch(err => logger.error({ err: safeErr(err) }, "could not cancel the archived chat's follow-ups"));
+    },
     agent: {
       onMention: ({ trigger, ...rest }) => {
         agentRef.runner
@@ -117,6 +128,29 @@ async function main() {
     },
   });
   const chatPort = createProposalChatPort({ repo: chatRepo, hub: chatHub });
+  // Scheduled follow-ups (P3): the requester's token stays in memory; due ones start agent turns.
+  const followUps = createFollowUpService({
+    repo: createDrizzleFollowUpRepo(db),
+    hub: chatHub,
+    chat: chatService,
+    // A chat that no longer exists counts as closed: nothing can be scheduled in it.
+    chatArchived: async chatId => {
+      const chat = await chatRepo.getChat(chatId);
+      return !chat || chat.archivedAt !== null;
+    },
+    system: chatPort,
+    starter: () => agentRef.runner,
+    tokenValid: async token => (await verifyToken(token, env.AUTH_JWT_SECRET)) !== undefined,
+    logger,
+  });
+  followUpRef.service = followUps;
+  // Must finish before the runner exists (it is the only caller of schedule), so no fresh follow-up is swept.
+  try {
+    const swept = await followUps.sweepOnStartup();
+    if (swept > 0) logger.info({ swept }, "marked follow-ups pending at restart as failed");
+  } catch (err) {
+    logger.error({ err: safeErr(err) }, "could not sweep pending follow-ups");
+  }
   // Live drafts of running agent turns (task P1): the runner writes them, the canvas shows them.
   const draftBoard = createDraftBoard({
     hub: chatHub,
@@ -209,6 +243,7 @@ async function main() {
     contextChars: env.AGENT_CONTEXT_CHARS,
     proposals,
     drafts: draftBoard,
+    followUps,
     runs,
     attachments,
     charts,
@@ -251,6 +286,7 @@ async function main() {
   app.route("/", runRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: runs }));
   app.route("/", versionRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: versions }));
   app.route("/", attachmentRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: attachments }));
+  followUpRoutes(app, { service: followUps, auth: requireUser(env.AUTH_JWT_SECRET) });
 
   const server = serve({ fetch: app.fetch, port: env.PORT }, info => {
     logger.info({ url: `http://localhost:${info.port}/api/v2/health` }, "agent-service-v2 listening");

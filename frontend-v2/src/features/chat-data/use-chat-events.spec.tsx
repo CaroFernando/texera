@@ -11,6 +11,7 @@ import { agentStateKey, runsKey } from "../workflow-state";
 import { makeRun as makeWorkflowRun } from "../workflow-state/test-fixtures";
 import { makeProposal as makeWorkflowProposal, makeState as makeWorkflowState } from "../workflow-state/test-fixtures";
 import { TYPING_TTL_MS, useChatEvents } from "./use-chat-events";
+import { followUpListsKey } from "./followups-cache";
 import { makeMessage } from "./test-fixtures";
 
 const ME = 1;
@@ -226,6 +227,7 @@ describe("useChatEvents reconnect", () => {
       queryKeys.commentLists,
       queryKeys.threads,
       queryKeys.members(7),
+      followUpListsKey,
       agentStateKey(7),
       runsKey(7),
     ]);

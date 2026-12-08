@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { PRIVATE_CHAT_TITLE, type Chat, type Member } from "@texera-v2/protocol";
 import { ChevronDown, Hash, Lock, Users } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
@@ -24,6 +24,8 @@ export interface ChannelHeaderProps {
   privateChat: Chat | null;
   /** The user picked "You + Texera" in the switcher; the caller creates or opens the private chat. */
   onOpenPrivate: () => void;
+  /** Right-side header slot, e.g. the scheduled follow-ups button. Rendered before the members/private label. */
+  scheduled?: ReactNode;
 }
 
 type Panel = "channels" | "members" | null;
@@ -42,6 +44,7 @@ export function ChannelHeader({
   onlineUids = [],
   privateChat,
   onOpenPrivate,
+  scheduled,
 }: ChannelHeaderProps) {
   const [panel, setPanel] = useState<Panel>(null);
   const [creating, setCreating] = useState(false);
@@ -177,49 +180,52 @@ export function ChannelHeader({
         )}
       </div>
 
-      {isPrivate ? (
-        <span className="ml-1 truncate text-[12px] text-ink-3">Only you can see this chat</span>
-      ) : (
-        <div className="relative ml-auto">
-          <button
-            type="button"
-            aria-expanded={panel === "members"}
-            onClick={() => toggle("members")}
-            className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 hover:bg-ink/[0.06] hover:text-ink"
-          >
-            <Users size={13} />
-            {`${memberCount} members`}
-          </button>
+      <div className="ml-auto flex items-center gap-2">
+        {scheduled}
+        {isPrivate ? (
+          <span className="truncate text-[12px] text-ink-3">Only you can see this chat</span>
+        ) : (
+          <div className="relative">
+            <button
+              type="button"
+              aria-expanded={panel === "members"}
+              onClick={() => toggle("members")}
+              className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 hover:bg-ink/[0.06] hover:text-ink"
+            >
+              <Users size={13} />
+              {`${memberCount} members`}
+            </button>
 
-          {panel === "members" && (
-            <div className="absolute top-full right-0 z-30 mt-1 w-72 rounded-lg border border-line bg-surface py-1 shadow-lg">
-              <ul aria-label="Members">
-                {members.map(m => {
-                  const online = onlineUids.includes(m.uid);
-                  return (
-                    <li key={m.uid} className="flex items-center gap-2.5 px-3 py-1.5">
-                      <span className="relative shrink-0">
-                        <Avatar name={m.name} size={24} />
-                        {online && (
-                          <span
-                            role="img"
-                            aria-label="online"
-                            className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface bg-ok"
-                          />
-                        )}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{m.name}</span>
-                      <span className="rounded border border-line px-1 text-[10.5px] text-ink-2">
-                        {ACCESS_LABEL[m.access]}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
+            {panel === "members" && (
+              <div className="absolute top-full right-0 z-30 mt-1 w-72 rounded-lg border border-line bg-surface py-1 shadow-lg">
+                <ul aria-label="Members">
+                  {members.map(m => {
+                    const online = onlineUids.includes(m.uid);
+                    return (
+                      <li key={m.uid} className="flex items-center gap-2.5 px-3 py-1.5">
+                        <span className="relative shrink-0">
+                          <Avatar name={m.name} size={24} />
+                          {online && (
+                            <span
+                              role="img"
+                              aria-label="online"
+                              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface bg-ok"
+                            />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{m.name}</span>
+                        <span className="rounded border border-line px-1 text-[10.5px] text-ink-2">
+                          {ACCESS_LABEL[m.access]}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

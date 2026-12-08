@@ -13,6 +13,7 @@ import {
   runsKey,
 } from "../workflow-state";
 import { applyFrame } from "./cache";
+import { followUpListsKey } from "./followups-cache";
 
 /** How long a typing indicator stays visible without a new typing frame. */
 export const TYPING_TTL_MS = 5_000;
@@ -24,6 +25,7 @@ function refetchAfterReconnect(queryClient: QueryClient, wid: number): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.commentLists });
   void queryClient.invalidateQueries({ queryKey: queryKeys.threads });
   void queryClient.invalidateQueries({ queryKey: queryKeys.members(wid) });
+  void queryClient.invalidateQueries({ queryKey: followUpListsKey });
   void queryClient.invalidateQueries({ queryKey: agentStateKey(wid) });
   void queryClient.invalidateQueries({ queryKey: runsKey(wid) });
 }

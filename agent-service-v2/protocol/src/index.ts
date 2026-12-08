@@ -10,3 +10,4 @@ export * from "./commands";
 export * from "./proposals";
 export * from "./execution";
 export * from "./layout";
+export * from "./followups";

@@ -20,6 +20,8 @@ export interface MessageListProps extends OperatorHandlers {
   onStopAgent?: (turnId: string) => void;
   renderProposal?: (proposalId: string) => ReactNode;
   renderRun?: (runId: string) => ReactNode;
+  /** Renders the chip for each follow-up id an agent reply scheduled (see MessageItem.renderFollowUp). */
+  renderFollowUp?: (followUpId: string) => ReactNode;
   onLoadOlder?: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
@@ -60,6 +62,7 @@ export function MessageList({
   onStopAgent,
   renderProposal,
   renderRun,
+  renderFollowUp,
   onLoadOlder,
   hasOlder = false,
   loadingOlder = false,
@@ -132,6 +135,7 @@ export function MessageList({
             onStopAgent={onStopAgent}
             renderProposal={renderProposal}
             renderRun={renderRun}
+            renderFollowUp={renderFollowUp}
             onShare={onShare}
             shareTargetName={shareTargetName}
             shared={sharedIds?.has(message.id)}

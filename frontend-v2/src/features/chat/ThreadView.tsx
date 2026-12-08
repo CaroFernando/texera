@@ -21,6 +21,8 @@ export interface ThreadViewProps extends OperatorHandlers {
   onStopAgent?: (turnId: string) => void;
   renderProposal?: (proposalId: string) => ReactNode;
   renderRun?: (runId: string) => ReactNode;
+  /** Renders the chip for each follow-up id an agent reply scheduled (see MessageItem.renderFollowUp). */
+  renderFollowUp?: (followUpId: string) => ReactNode;
   onBack: () => void;
   composer: ReactNode;
   typingNames: string[];
@@ -50,6 +52,7 @@ export function ThreadView({
   onStopAgent,
   renderProposal,
   renderRun,
+  renderFollowUp,
   onBack,
   composer,
   typingNames,
@@ -98,6 +101,7 @@ export function ThreadView({
           onStopAgent={onStopAgent}
           renderProposal={renderProposal}
           renderRun={renderRun}
+          renderFollowUp={renderFollowUp}
           onShare={onShare}
           shareTargetName={shareTargetName}
           shared={sharedIds?.has(root.id)}
@@ -122,6 +126,7 @@ export function ThreadView({
               onStopAgent={onStopAgent}
               renderProposal={renderProposal}
               renderRun={renderRun}
+              renderFollowUp={renderFollowUp}
               onShare={onShare}
               shareTargetName={shareTargetName}
               shared={sharedIds?.has(message.id)}

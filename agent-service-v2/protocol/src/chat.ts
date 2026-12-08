@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { WorkflowFrame } from "./proposals";
 import type { RunFrame } from "./execution";
+import type { FollowUpFrame } from "./followups";
 
 export const MAX_TEXT_LENGTH = 8000;
 export const MAX_PARTS = 200;
@@ -80,6 +81,8 @@ export const AgentMetaSchema = z.object({
   proposalId: z.string().optional(),
   /** Set when the turn asked for or started a workflow run (M2/M6): the reply shows its run card. */
   runId: z.string().optional(),
+  /** Follow-ups the turn scheduled (P3): the reply shows a chip per follow-up. */
+  followUpIds: z.array(z.string()).optional(),
 });
 export type AgentMeta = z.infer<typeof AgentMetaSchema>;
 
@@ -285,4 +288,5 @@ export type ServerFrame =
   | { type: "error"; message: string }
   /** Proposals, locks, annotations, settings (M5), on workflow:<wid>. */
   | WorkflowFrame
-  | RunFrame;
+  | RunFrame
+  | FollowUpFrame;

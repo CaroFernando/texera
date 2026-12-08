@@ -167,3 +167,39 @@ describe("ChannelHeader private chat", () => {
     expect(screen.queryByText("Only you can see this chat")).toBeNull();
   });
 });
+
+describe("ChannelHeader scheduled slot", () => {
+  it("renders the scheduled slot on the right side of the header", () => {
+    const props: ChannelHeaderProps = {
+      chats: CHATS,
+      currentChatId: "chat-1",
+      onSelectChat: vi.fn(),
+      onCreateChat: vi.fn(),
+      memberCount: MEMBERS.length,
+      members: MEMBERS,
+      privateChat: null,
+      onOpenPrivate: vi.fn(),
+      scheduled: <button type="button">2 scheduled slot</button>,
+    };
+    render(<ChannelHeader {...props} />);
+    const slot = screen.getByRole("button", { name: "2 scheduled slot" });
+    expect(slot.parentElement).toHaveClass("ml-auto");
+    expect(slot.nextElementSibling).toHaveTextContent(`${MEMBERS.length} members`);
+  });
+
+  it("renders no extra slot when scheduled is omitted", () => {
+    render(
+      <ChannelHeader
+        chats={CHATS}
+        currentChatId="chat-1"
+        onSelectChat={vi.fn()}
+        onCreateChat={vi.fn()}
+        memberCount={MEMBERS.length}
+        members={MEMBERS}
+        privateChat={null}
+        onOpenPrivate={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: `${MEMBERS.length} members` })).toBeInTheDocument();
+  });
+});

@@ -3,6 +3,7 @@ import { type Chat, type Message, type ServerFrame, isAgentActive } from "@texer
 import type { ThreadResponse } from "@/lib/api/chat";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
+import { applyFollowUpFrame } from "./followups-cache";
 
 /** Channel cache: pages of 50, `pages[0]` is the oldest loaded page; each page is oldest to newest. */
 export type ChannelData = InfiniteData<Message[], string | undefined>;
@@ -274,6 +275,10 @@ export function applyFrame(qc: QueryClient, frame: ServerFrame, opts: FrameOptio
     case "chat.created":
     case "chat.updated":
       upsertChat(qc, frame.chat);
+      return;
+    case "followup.created":
+    case "followup.updated":
+      applyFollowUpFrame(qc, frame);
       return;
     default:
       return;

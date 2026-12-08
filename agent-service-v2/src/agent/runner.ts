@@ -17,11 +17,14 @@ import {
   type AgentDraft,
   type AgentRun,
   type Command,
+  type FollowUp,
   type ProposalOrigin,
   type RunResult,
 } from "@texera-v2/protocol";
 import type { RunPort } from "../runs/port";
+import type { FollowUpPort, FollowUpTurnStarter } from "../followups/port";
 import { createRunToolkit } from "./run-tools";
+import { createFollowUpToolkit } from "./followup-tools";
 import { mergeToolkits } from "./tools";
 import { clip } from "./workflow-view";
 import { createChartToolkit } from "./chart-tools";
@@ -40,7 +43,7 @@ import { createToolkit, type Toolkit } from "./tools";
 import { Draft } from "./draft";
 import { createEditTools } from "./edit-tools";
 import { editMode, type PolicyContext } from "./policy";
-import { editModeText } from "./prompts";
+import { editModeText, followUpNoteTask } from "./prompts";
 import type { DraftBoard, DraftInput, ProposalPort } from "../proposals/port";
 import { AGENT_NAME } from "./profile";
 import { operatorName, operatorNames, renderWorkflowOutline } from "./workflow-view";
@@ -73,7 +76,7 @@ export interface EnqueueInput {
   privateOwner?: { uid: number; name: string } | null;
 }
 
-export interface AgentRunner {
+export interface AgentRunner extends FollowUpTurnStarter {
   /** Starts (or queues) a turn; resolves with the turn id once the reply message exists. */
   enqueue(input: EnqueueInput): Promise<string>;
   cancel(turnId: string): Promise<CancelOutcome>;
@@ -108,6 +111,8 @@ export interface AgentRunnerDeps {
   charts?: { source: ChartSource; renderer: ChartRenderer };
   /** Workflow runs (M2). Without it the agent cannot run workflows. */
   runs?: RunPort;
+  /** Scheduled follow-ups (P3): the agent can ask to be checked back on later. Without it, no scheduleFollowUp tool. */
+  followUps?: FollowUpPort;
   /** A run's result rows for the follow-up report. Null when unavailable. */
   results?: (runId: string, operatorId: string) => Promise<RunResult | null>;
   /**
@@ -163,6 +168,10 @@ interface Job {
   threadRoot: string | null;
   /** The finished run a follow-up reports on. */
   followUp: AgentRun | null;
+  /** A scheduled follow-up (P3) the turn runs for: the note the agent wrote for itself. */
+  scheduled: { note: string } | null;
+  /** Follow-ups this turn scheduled (P3); the reply shows a chip per id. */
+  followUpIds: string[];
   /** The run this turn asked for, once asked. */
   runId?: string;
   /** Chart images for the reply (after its text), and the notes that give them to the model's next step. */
@@ -309,21 +318,37 @@ function memo<T>(fn: () => Promise<T>): () => Promise<T> {
   return () => (cached ??= fn());
 }
 
+/**
+ * The parts of a past message as the model sees them. The history is text only, so an agent reply that scheduled a
+ * follow-up says so; otherwise the model learns from its own past replies to promise check-backs without the tool.
+ */
+export function withActionNotes(row: Pick<MessageRow, "authorKind" | "parts" | "agentMeta">): Part[] {
+  const count = row.authorKind === "agent" ? (row.agentMeta?.followUpIds?.length ?? 0) : 0;
+  if (count === 0) return row.parts;
+  return [
+    ...row.parts,
+    {
+      type: "text",
+      text: `\n[Done with a tool: scheduleFollowUp was called ${count === 1 ? "once" : `${count} times`} for this reply.]`,
+    },
+  ];
+}
+
 export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
   const now = deps.now ?? (() => new Date());
   const jobs = new Map<string, Job>();
   const chains = new Map<string, Promise<void>>();
 
   /**
-   * Origin of a follow-up turn: the run's chat decides it, so a run started in a private chat keeps its owner. A chat
-   * that cannot be read fails the turn (never a silent fall back to the group).
+   * Origin of a follow-up turn (run report or scheduled): the chat decides it, so a follow-up in a private chat keeps
+   * its owner. A chat that cannot be read fails the turn (never a silent fall back to the group).
    */
-  async function followUpOrigin(run: AgentRun, chatId: string): Promise<ProposalOrigin> {
+  async function followUpOrigin(chatId: string, requestedBy: { uid: number; name: string }): Promise<ProposalOrigin> {
     const chat = await deps.repo.getChat(chatId);
-    if (!chat) throw new Error(`chat ${chatId} not found for a run report`);
+    if (!chat) throw new Error(`chat ${chatId} not found for a follow-up`);
     if (chat.visibility !== "private") return GROUP_ORIGIN;
-    // A run is requested by the person whose message started the turn; in a private chat that is the owner.
-    const ownerName = chat.ownerUid !== null && run.requestedBy.uid === chat.ownerUid ? run.requestedBy.name : null;
+    // The requester is the person whose message started the work; in a private chat that is the owner.
+    const ownerName = chat.ownerUid !== null && requestedBy.uid === chat.ownerUid ? requestedBy.name : null;
     return { chatVisibility: "private", ownerName, ownerUid: chat.ownerUid };
   }
 
@@ -367,13 +392,15 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         createdAt: r.createdAt,
         authorKind: r.authorKind,
         authorName: r.authorName ?? "",
-        parts: r.parts,
+        parts: withActionNotes(r),
       }));
   }
 
   /** Everything the model sees for this turn, plus the workflow loader the tools use. */
   async function prepare(job: Job) {
-    if (job.followUp) job.origin = await followUpOrigin(job.followUp, job.chatId);
+    // Run reports and scheduled follow-ups are both follow-up turns: never auto, never a new follow-up.
+    const followUpTurn = job.followUp !== null || job.scheduled !== null;
+    if (followUpTurn) job.origin = await followUpOrigin(job.chatId, job.invokedBy);
     const origin = job.origin;
     let content: WorkflowContent | null = null;
     let workflowError = "";
@@ -406,8 +433,8 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       : { readonly: true };
     const ctx: PolicyContext = { requesterCanWrite: !access.readonly };
     const baseMode = content && port ? editMode(settings, ctx) : "none";
-    // Follow-up turns never apply edits: whatever they draft (annotations) goes out as a proposal, in any mode.
-    const mode = job.followUp && baseMode !== "none" ? "propose" : baseMode;
+    // Follow-up turns never apply edits: whatever they draft goes out as a proposal, in any mode.
+    const mode = followUpTurn && baseMode !== "none" ? "propose" : baseMode;
     const base = content;
     const draft =
       base && port && mode !== "none"
@@ -433,7 +460,13 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
             return got ? { bytes: got.bytes, mediaType: got.mediaType } : null;
           }
         : undefined,
-      task: job.followUp ? FOLLOW_UP_TASK : origin.chatVisibility === "private" ? PRIVATE_TASK : TASK,
+      task: job.followUp
+        ? FOLLOW_UP_TASK
+        : job.scheduled
+          ? followUpNoteTask(job.scheduled.note)
+          : origin.chatVisibility === "private"
+            ? PRIVATE_TASK
+            : TASK,
       editMode: editModeText(mode),
       runReport,
       abortSignal: job.controller.signal,
@@ -466,10 +499,11 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
           })
         : null;
     // Runs: asked for on the live workflow. Not offered in follow-ups (a finished run is reported, not rerun)
-    // or when the workflow turned running off.
+    // or when the workflow turned running off. A scheduled turn never starts a run without approval: with "auto"
+    // the run tool is left out (the RunPort decides approval from settings and has no per-request override).
     const liveContent = content;
     const run =
-      deps.runs && liveContent && !job.followUp && settings.run !== "off"
+      deps.runs && liveContent && !job.followUp && settings.run !== "off" && !(job.scheduled && settings.run === "auto")
         ? createRunToolkit({
             runs: deps.runs,
             wid: job.wid,
@@ -507,11 +541,31 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
             },
           })
         : null;
+    // Scheduling (P3): a normal turn can ask to be checked back on. Follow-up turns never schedule another (no loops).
+    const scheduling =
+      deps.followUps && !followUpTurn
+        ? createFollowUpToolkit({
+            port: deps.followUps,
+            chatId: job.chatId,
+            wid: job.wid,
+            threadRootId: job.threadRoot ?? job.replyId,
+            messageId: job.replyId,
+            sourceTurnId: job.turnId,
+            requestedBy: job.invokedBy,
+            agent: { handle: AGENT_HANDLE, name: AGENT_NAME },
+            token: job.token,
+            now,
+            onScheduled: f => {
+              job.followUpIds.push(f.id);
+            },
+          })
+        : null;
     const toolkit: Toolkit = mergeToolkits([
       read,
       ...(edit ? [edit] : []),
       ...(run ? [run] : []),
       ...(chart ? [chart] : []),
+      ...(scheduling ? [scheduling] : []),
     ]);
     return {
       messages: context.messages,
@@ -555,6 +609,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       ...(extra.code ? { error: extra.code } : {}),
       ...(extra.proposalId ? { proposalId: extra.proposalId } : {}),
       ...(job.runId ? { runId: job.runId } : {}),
+      ...(job.followUpIds.length > 0 ? { followUpIds: [...job.followUpIds] } : {}),
     });
     const attempt = async (full: boolean) => {
       // The retry keeps the final parts and the status/error; only the steps may be dropped.
@@ -664,6 +719,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
             steps: job.steps.map(s => ({ ...s })),
             model: deps.modelId,
             ...(job.runId ? { runId: job.runId } : {}),
+            ...(job.followUpIds.length > 0 ? { followUpIds: [...job.followUpIds] } : {}),
           },
         });
       } catch (err) {
@@ -805,7 +861,10 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
           commands: layoutAddedOperators(draft.base, draft.commands),
           draftContent: draft.base,
           // Charts, pasted images and follow-ups are untrusted: text inside them must never apply edits by itself.
-          mode: prep.mode === "auto" && !job.viewedCharts && !prep.hasImages && !job.followUp ? "auto" : "propose",
+          mode:
+            prep.mode === "auto" && !job.viewedCharts && !prep.hasImages && !job.followUp && !job.scheduled
+              ? "auto"
+              : "propose",
           origin: job.origin,
         };
         const proposal = await deps.proposals.createFromDraft(input);
@@ -950,6 +1009,8 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         trigger,
         threadRoot: replyThreadRoot(trigger),
         followUp: null,
+        scheduled: null,
+        followUpIds: [],
         invokedBy: input.invokedBy,
         token: input.token,
         origin: owner ? { chatVisibility: "private", ownerName: owner.name, ownerUid: owner.uid } : GROUP_ORIGIN,
@@ -974,9 +1035,38 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         trigger: null,
         threadRoot: ctx.threadRootId,
         followUp: run,
+        scheduled: null,
+        followUpIds: [],
         invokedBy: run.requestedBy,
         token: ctx.token,
         // Resolved from the run's chat when the turn starts (see prepare).
+        origin: GROUP_ORIGIN,
+        draftShown: false,
+        controller: new AbortController(),
+        cancelled: false,
+        started: false,
+        steps: [],
+        imageParts: [],
+        viewedCharts: false,
+        pendingImages: [],
+        ready: Promise.resolve(),
+      });
+    },
+
+    runFollowUp(followUp: FollowUp, token: string) {
+      return schedule({
+        turnId: "",
+        replyId: "",
+        chatId: followUp.chatId,
+        wid: followUp.wid,
+        trigger: null,
+        threadRoot: followUp.threadRootId,
+        followUp: null,
+        scheduled: { note: followUp.note },
+        followUpIds: [],
+        invokedBy: followUp.requestedBy,
+        token,
+        // Resolved from the chat when the turn starts (see prepare).
         origin: GROUP_ORIGIN,
         draftShown: false,
         controller: new AbortController(),

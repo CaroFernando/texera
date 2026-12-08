@@ -1,4 +1,4 @@
-import type { Chat, Message } from "@texera-v2/protocol";
+import type { Chat, FollowUp, Message } from "@texera-v2/protocol";
 
 export function makeMessage(overrides: Partial<Message> & { id: string }): Message {
   return {
@@ -32,6 +32,24 @@ export function makeChat(overrides: Partial<Chat> & { id: string }): Chat {
     createdAt: "2026-01-01T00:00:00.000Z",
     lastMessageAt: null,
     unreadCount: 0,
+    ...overrides,
+  };
+}
+
+export function makeFollowUp(overrides: Partial<FollowUp> & { id: string }): FollowUp {
+  return {
+    chatId: "c1",
+    wid: 7,
+    threadRootId: null,
+    messageId: null,
+    note: "check the nightly dataset",
+    dueAt: "2026-01-01T01:00:00.000Z",
+    status: "pending",
+    requestedBy: { uid: 2, name: "bob" },
+    agent: { handle: "texera", name: "Texera" },
+    detail: null,
+    turnId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }

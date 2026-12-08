@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { partsText } from "@texera-v2/protocol";
 import { Check, MoreHorizontal, MessageSquare, Share2 } from "lucide-react";
@@ -31,6 +31,8 @@ export interface MessageItemProps extends OperatorHandlers {
   renderProposal?: (proposalId: string) => ReactNode;
   /** Agent replies that asked for or started a workflow run: renders its card below the text. */
   renderRun?: (runId: string) => ReactNode;
+  /** Agent replies that scheduled follow-ups: renders one chip per id in `agent.followUpIds`, after the cards. */
+  renderFollowUp?: (followUpId: string) => ReactNode;
   /** Show "commented on <operator>" for anchored comment threads. Default true. */
   showAnchor?: boolean;
   /** Show the "N replies" row for thread roots. Default true. */
@@ -59,6 +61,7 @@ export function MessageItem({
   onStopAgent,
   renderProposal,
   renderRun,
+  renderFollowUp,
   showAnchor = true,
   showThreadSummary = true,
   onShare,
@@ -214,6 +217,9 @@ export function MessageItem({
             {agentMeta.status === "cancelled" && <p className="text-[12.5px] text-ink-3 italic">Stopped.</p>}
             {agentMeta.runId && renderRun?.(agentMeta.runId)}
             {agentMeta.proposalId && renderProposal?.(agentMeta.proposalId)}
+            {agentMeta.followUpIds?.map(id => (
+              <Fragment key={id}>{renderFollowUp?.(id)}</Fragment>
+            ))}
           </div>
         ) : (
           <div className="text-[13.5px] leading-relaxed text-ink">

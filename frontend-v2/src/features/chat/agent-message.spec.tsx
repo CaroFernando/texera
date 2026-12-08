@@ -223,3 +223,22 @@ describe("agent messages", () => {
     expect(screen.getByTestId("proposal-slot")).toHaveTextContent("proposal p-1");
   });
 });
+
+describe("agent follow-up slots", () => {
+  it("renders renderFollowUp once per id in agent.followUpIds, after the proposal card", () => {
+    const message = agentMessage({ status: "done", proposalId: "p-1", followUpIds: ["f-1", "f-2"] });
+    renderAgent(message, {
+      renderProposal: id => <div data-testid="proposal-slot">proposal {id}</div>,
+      renderFollowUp: id => <div data-testid="followup-slot">follow-up {id}</div>,
+    });
+    const slots = screen.getAllByTestId("followup-slot");
+    expect(slots.map(s => s.textContent)).toEqual(["follow-up f-1", "follow-up f-2"]);
+    const proposal = screen.getByTestId("proposal-slot");
+    expect(proposal.compareDocumentPosition(slots[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("renders nothing for follow-ups when no ids are present", () => {
+    renderAgent(agentMessage({ status: "done" }), { renderFollowUp: () => <div data-testid="followup-slot" /> });
+    expect(screen.queryByTestId("followup-slot")).toBeNull();
+  });
+});

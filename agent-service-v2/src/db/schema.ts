@@ -392,3 +392,35 @@ export const attachment = v2Schema.table(
   },
   table => [index("attachment_chat_idx").on(table.chatId)],
 );
+
+/* ------------------------------------------------------------ follow-ups (P3) ------------------------------------------------------------ */
+
+/** Turns the agent scheduled for itself. The requester's token is kept in memory only, never here. */
+export const followUp = v2Schema.table(
+  "follow_up",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    wid: integer("wid").notNull(),
+    threadRootId: uuid("thread_root_id"),
+    messageId: uuid("message_id"),
+    sourceTurnId: uuid("source_turn_id"),
+    note: text("note").notNull(),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    status: text("status").notNull(),
+    requestedByUid: integer("requested_by_uid").notNull(),
+    requestedByName: text("requested_by_name").notNull(),
+    agentHandle: text("agent_handle").notNull(),
+    agentName: text("agent_name").notNull(),
+    detail: text("detail"),
+    turnId: uuid("turn_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [
+    index("follow_up_chat_idx").on(table.chatId, table.createdAt),
+    index("follow_up_status_idx").on(table.status),
+  ],
+);
