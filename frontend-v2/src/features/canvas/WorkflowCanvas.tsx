@@ -26,9 +26,11 @@ import {
 } from "@xyflow/react";
 import type * as Y from "yjs";
 import { MousePointer2 } from "lucide-react";
-import { addLink, moveElement, newLink, type Point } from "@texera-v2/protocol";
+import { addLink, moveElement, newLink, type Annotation, type Command, type Point } from "@texera-v2/protocol";
 import { OperatorNode } from "./OperatorNode";
+import { PreviewEdge } from "./PreviewEdge";
 import {
+  annotationsByOperator,
   canConnect,
   toFlowEdges,
   toFlowNodes,
@@ -36,7 +38,8 @@ import {
   type OperatorFlowNode,
   type RemoteSelection,
 } from "./flow-mapping";
-import { deleteSelection } from "./graph-edits";
+import { buildPreview, graphToContent, toPreviewEdge, type PreviewPlan } from "./preview-mapping";
+import { deleteSelection, linkLockedBy } from "./graph-edits";
 import { useUndo } from "./use-undo";
 import { useWorkflowGraph } from "./use-workflow-graph";
 import { throttle } from "./throttle";
@@ -49,8 +52,11 @@ const DRAG_WRITE_MS = 150;
 const CURSOR_MS = 50;
 
 const nodeTypes = { operator: OperatorNode };
+const edgeTypes = { preview: PreviewEdge };
 const NO_REMOTE_SELECTIONS: Record<string, RemoteSelection[]> = {};
 const NO_CURSORS: RemoteCursor[] = [];
+const NO_SELECTED = new Set<string>();
+const NO_LOCKS: Record<string, { holderLabel: string }> = {};
 
 export interface RemoteCursor {
   id: string;
@@ -86,6 +92,19 @@ export interface WorkflowCanvasProps {
   /** Figma-style comment tool: clicks on an operator report it instead of selecting. */
   commentMode?: boolean;
   onComment?: (operatorId: string | null) => void;
+  /**
+   * Proposal preview: drawn on top of the live graph (ghosts, changed and removed items). Never written
+   * to the doc. `commands` are the proposal's commands; `label` is shown in the preview badge.
+   */
+  preview?: { proposalId: string; commands: Command[]; label?: string } | null;
+  /** Operators locked by an agent proposal or turn, keyed by operator id. */
+  locks?: Record<string, { holderLabel: string }>;
+  /** Draft and active annotations; resolved ones are not drawn. */
+  annotations?: Annotation[];
+  /** "Open in chat" on an annotation. */
+  onOpenAnnotationMessage?: (annotation: Annotation) => void;
+  /** Resolve button on an annotation. */
+  onResolveAnnotation?: (id: string) => void;
 }
 
 interface DragMove {
@@ -114,10 +133,23 @@ function CanvasInner({
   onOpenPin,
   commentMode = false,
   onComment,
+  preview = null,
+  locks = NO_LOCKS,
+  annotations,
+  onOpenAnnotationMessage,
+  onResolveAnnotation,
 }: WorkflowCanvasProps) {
   const graph = useWorkflowGraph(doc);
-  const { undo, redo } = useUndo(doc, origin);
+  const lockedIds = useMemo(() => new Set(Object.keys(locks)), [locks]);
+  // useUndo skips undo/redo steps that would change a locked operator (they stay on the stack).
+  const { undo, redo } = useUndo(doc, origin, lockedIds);
   const { screenToFlowPosition } = useReactFlow();
+  const previewCommands = preview?.commands ?? null;
+  const annotationsByOp = useMemo(() => annotationsByOperator(annotations), [annotations]);
+  const plan = useMemo<PreviewPlan | null>(
+    () => (previewCommands ? buildPreview(graphToContent(graph), previewCommands) : null),
+    [graph, previewCommands],
+  );
 
   // Positions while a node is being dragged (wins over the doc until the drag ends).
   const [dragPositions, setDragPositions] = useState<Record<string, Point>>({});
@@ -135,39 +167,69 @@ function CanvasInner({
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   const highlightedSet = useMemo(() => new Set(highlighted ?? []), [highlighted]);
 
-  const nodes = useMemo<OperatorFlowNode[]>(
-    () =>
-      toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => ({
-        ...n,
-        data: {
-          ...n.data,
-          highlighted: highlightedSet.has(n.id),
-          pin: pins?.[n.id],
-          onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
-        },
-        position: dragPositions[n.id] ?? n.position,
-        measured: measured[n.id],
-        draggable: !readOnly && !commentMode,
-      })),
-    [
-      graph,
-      selectedSet,
-      remoteSelections,
-      typeLabels,
-      dragPositions,
-      measured,
-      readOnly,
-      highlightedSet,
-      pins,
-      onOpenPin,
-      commentMode,
-    ],
-  );
+  const nodes = useMemo<OperatorFlowNode[]>(() => {
+    const live = toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => ({
+      ...n,
+      data: {
+        ...n.data,
+        highlighted: highlightedSet.has(n.id),
+        pin: pins?.[n.id],
+        onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
+        lock: locks[n.id],
+        annotations: annotationsByOp[n.id],
+        onOpenAnnotationMessage,
+        onResolveAnnotation,
+        preview: plan?.operators[n.id],
+      },
+      position: dragPositions[n.id] ?? n.position,
+      measured: measured[n.id],
+      draggable: !readOnly && !commentMode,
+    }));
+    if (!plan || plan.ghostOperators.length === 0) return live;
+    // Ghosts: operators the proposal adds. They are display-only.
+    const ghosts = toFlowNodes(
+      { operators: plan.ghostOperators, links: [], positions: plan.content.operatorPositions },
+      { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels },
+    ).map(n => ({
+      ...n,
+      selected: false,
+      selectable: false,
+      draggable: false,
+      connectable: false,
+      deletable: false,
+      data: { ...n.data, ghost: true, preview: plan.operators[n.id] },
+    }));
+    return [...live, ...ghosts];
+  }, [
+    graph,
+    selectedSet,
+    remoteSelections,
+    typeLabels,
+    dragPositions,
+    measured,
+    readOnly,
+    highlightedSet,
+    pins,
+    onOpenPin,
+    commentMode,
+    locks,
+    annotationsByOp,
+    onOpenAnnotationMessage,
+    onResolveAnnotation,
+    plan,
+  ]);
 
-  const edges = useMemo<Edge[]>(
-    () => toFlowEdges(graph).map(e => ({ ...e, selected: selectedEdges.includes(e.id) })),
-    [graph, selectedEdges],
-  );
+  const edges = useMemo<Edge[]>(() => {
+    const live = toFlowEdges(graph)
+      .filter(e => !plan?.links[e.id])
+      .map(e => ({ ...e, selected: selectedEdges.includes(e.id) }));
+    if (!plan) return live;
+    const removed = graph.links
+      .filter(l => plan.links[l.linkID]?.kind === "removed")
+      .map(l => toPreviewEdge(l, plan.links[l.linkID]));
+    const added = plan.ghostLinks.map(l => toPreviewEdge(l, plan.links[l.linkID]));
+    return [...live, ...removed, ...added];
+  }, [graph, selectedEdges, plan]);
 
   const onNodesChange = useCallback<OnNodesChange<OperatorFlowNode>>((changes: NodeChangeset<OperatorFlowNode>) => {
     const list = changes.toArray();
@@ -253,6 +315,7 @@ function CanvasInner({
   const onConnect = useCallback<OnConnect>(
     c => {
       if (readOnly || !c.sourceHandle || !c.targetHandle) return;
+      if (linkLockedBy(lockedIds, { source: c.source, target: c.target })) return;
       const check = canConnect(graph, {
         source: c.source,
         sourceHandle: c.sourceHandle,
@@ -270,18 +333,19 @@ function CanvasInner({
         origin,
       );
     },
-    [doc, origin, graph, readOnly],
+    [doc, origin, graph, readOnly, lockedIds],
   );
 
   const isValidConnection = useCallback(
     (c: { source: string; sourceHandle?: string | null; target: string; targetHandle?: string | null }) =>
+      !linkLockedBy(lockedIds, c) &&
       canConnect(graph, {
         source: c.source,
         sourceHandle: c.sourceHandle,
         target: c.target,
         targetHandle: c.targetHandle,
       }).ok,
-    [graph],
+    [graph, lockedIds],
   );
 
   /* ---- keyboard: undo / redo / delete ---- */
@@ -306,14 +370,16 @@ function CanvasInner({
         const linkIds = selectedEdges.filter(id => graph.links.some(l => l.linkID === id));
         if (operatorIds.length === 0 && linkIds.length === 0) return;
         e.preventDefault();
-        deleteSelection(doc, operatorIds, linkIds, origin);
+        // Locked operators and links with a locked end are kept (see deleteSelection).
+        const done = deleteSelection(doc, operatorIds, linkIds, origin, lockedIds);
+        if (done.operatorIds.length + done.linkIds.length === 0) return;
         setSelectedEdges([]);
         onSelectionChangeRef.current([]);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [doc, origin, graph, selectedEdges, readOnly, undo, redo]);
+  }, [doc, origin, graph, selectedEdges, readOnly, undo, redo, lockedIds]);
 
   /* ---- pointer position for collaborators ---- */
   const cursor = useMemo(() => throttle((p: Point) => onCursorMove?.(p), CURSOR_MS), [onCursorMove]);
@@ -348,6 +414,7 @@ function CanvasInner({
   return (
     <div
       className="relative h-full w-full"
+      data-proposal-id={preview?.proposalId}
       onMouseMove={onWrapperMouseMove}
       onMouseLeave={onWrapperMouseLeave}
       onDragOver={onDragOver}
@@ -357,6 +424,7 @@ function CanvasInner({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onNodeDrag={onNodeDrag}
@@ -394,6 +462,14 @@ function CanvasInner({
           ))}
         </ViewportPortal>
       </ReactFlow>
+      {plan ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-agent bg-surface px-3 py-1 text-[12px] font-medium whitespace-nowrap text-agent shadow-sm"
+        >
+          {preview?.label ? `Preview · ${preview.label}` : "Preview"}
+        </div>
+      ) : null}
     </div>
   );
 }

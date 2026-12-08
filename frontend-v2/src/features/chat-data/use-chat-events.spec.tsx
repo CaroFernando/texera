@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
-import type { Message } from "@texera-v2/protocol";
+import type { Message, WorkflowAgentState } from "@texera-v2/protocol";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import type { EventSocketLike } from "@/lib/events";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { makeToken } from "@/lib/test-utils";
+import { agentStateKey } from "../workflow-state";
+import { makeProposal as makeWorkflowProposal, makeState as makeWorkflowState } from "../workflow-state/test-fixtures";
 import { TYPING_TTL_MS, useChatEvents } from "./use-chat-events";
 import { makeMessage } from "./test-fixtures";
 
@@ -223,6 +225,7 @@ describe("useChatEvents reconnect", () => {
       queryKeys.commentLists,
       queryKeys.threads,
       queryKeys.members(7),
+      agentStateKey(7),
     ]);
   });
 });
@@ -252,5 +255,20 @@ describe("useChatEvents message.delta", () => {
 
     const data = client.getQueryData<InfiniteData<Message[], string | undefined>>(queryKeys.channel("c1"))!;
     expect(data.pages.flat()[0]!.parts).toEqual([{ type: "text", text: "Hello" }]);
+  });
+});
+
+describe("useChatEvents workflow frames", () => {
+  it("routes proposal frames into the agent state cache", () => {
+    const client = new QueryClient();
+    client.setQueryData(agentStateKey(7), makeWorkflowState());
+    renderHook(() => useChatEvents({ wid: 7, chatIds: ["c1"], activeChatId: null }), { wrapper: wrapperFor(client) });
+    act(() => socket().open());
+
+    act(() =>
+      socket().receive({ type: "proposal.created", topic: "workflow:7", proposal: makeWorkflowProposal({ id: "p1" }) }),
+    );
+
+    expect(client.getQueryData<WorkflowAgentState>(agentStateKey(7))!.proposals.map(p => p.id)).toEqual(["p1"]);
   });
 });

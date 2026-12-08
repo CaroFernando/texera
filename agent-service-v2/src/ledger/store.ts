@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import type { ChangeEventDto } from "@texera-v2/protocol";
 import type { createDb } from "../db/client";
 import { changeEvent } from "../db/schema";
@@ -27,6 +27,8 @@ export interface ChangeStore {
   updateAfter(id: number, after: unknown, at: Date): Promise<void>;
   latest(wid: number): Promise<StoredChange | null>;
   list(wid: number, sinceId: number, limit: number): Promise<ChangeEventDto[]>;
+  /** The newest event of each given entity id in the workflow (entities without events are absent). */
+  latestByEntity(wid: number, entityIds: string[]): Promise<ChangeEventDto[]>;
 }
 
 export function toDto(row: StoredChange): ChangeEventDto {
@@ -76,6 +78,16 @@ export function createDrizzleChangeStore(db: Db): ChangeStore {
         .limit(1);
       return row ? (row as StoredChange) : null;
     },
+    async latestByEntity(wid, entityIds) {
+      if (entityIds.length === 0) return [];
+      const rows = await db
+        .selectDistinctOn([changeEvent.entityId])
+        .from(changeEvent)
+        .where(and(eq(changeEvent.wid, wid), inArray(changeEvent.entityId, entityIds)))
+        .orderBy(changeEvent.entityId, desc(changeEvent.id));
+      return rows.map(r => toDto(r as StoredChange));
+    },
+
     async list(wid, sinceId, limit) {
       const rows = await db
         .select()
@@ -111,6 +123,17 @@ export function createMemoryChangeStore(): ChangeStore & { rows: StoredChange[] 
       }
       return null;
     },
+    async latestByEntity(wid, entityIds) {
+      const wanted = new Set(entityIds);
+      const latest = new Map<string, StoredChange>();
+      for (const r of rows) {
+        if (r.wid !== wid || !r.entityId || !wanted.has(r.entityId)) continue;
+        const prev = latest.get(r.entityId);
+        if (!prev || r.id > prev.id) latest.set(r.entityId, { ...r });
+      }
+      return [...latest.values()].map(r => toDto({ ...r }));
+    },
+
     async list(wid, sinceId, limit) {
       return rows
         .filter(r => r.wid === wid && r.id > sinceId)

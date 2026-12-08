@@ -1,4 +1,5 @@
 import { makeMessage } from "@/features/chat-data/test-fixtures";
+import { makeAnnotation, makeLock, makeProposal, makeState } from "@/features/workflow-state/test-fixtures";
 import type { ServerFrame } from "@texera-v2/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEventSocket, eventsUrl, type EventSocketLike, type EventStatus } from "./events";
@@ -267,6 +268,41 @@ describe("message.delta frames", () => {
     const { frames } = setup();
     latest().open();
     latest().receive(JSON.stringify({ type: "message.delta", topic: "chat:c1", chatId: "c1", messageId: "a1" }));
+    expect(frames).toEqual([]);
+  });
+});
+
+describe("workflow frames", () => {
+  beforeEach(() => {
+    FakeSocket.instances = [];
+  });
+
+  it("parses proposal, lock, annotation and settings frames", () => {
+    const { frames } = setup();
+    latest().open();
+    const proposal = makeProposal({ id: "p1" });
+    const lock = makeLock({ operatorId: "op1" });
+    const annotation = makeAnnotation({ id: "n1" });
+    const settings = makeState().settings;
+    latest().receive(JSON.stringify({ type: "proposal.created", topic: "workflow:7", proposal }));
+    latest().receive(JSON.stringify({ type: "lock.acquired", topic: "workflow:7", lock }));
+    latest().receive(JSON.stringify({ type: "lock.released", topic: "workflow:7", wid: 7, operatorId: "op1" }));
+    latest().receive(JSON.stringify({ type: "annotation.updated", topic: "workflow:7", annotation }));
+    latest().receive(JSON.stringify({ type: "settings.updated", topic: "workflow:7", wid: 7, settings }));
+    expect(frames.map(f => f.type)).toEqual([
+      "proposal.created",
+      "lock.acquired",
+      "lock.released",
+      "annotation.updated",
+      "settings.updated",
+    ]);
+    expect(frames[0]).toMatchObject({ proposal: { id: "p1", number: 1 } });
+  });
+
+  it("drops a proposal frame that does not match the protocol", () => {
+    const { frames } = setup();
+    latest().open();
+    latest().receive(JSON.stringify({ type: "proposal.created", topic: "workflow:7", proposal: { id: "p1" } }));
     expect(frames).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { partsText } from "@texera-v2/protocol";
 import { MoreHorizontal, MessageSquare } from "lucide-react";
@@ -25,6 +25,8 @@ export interface MessageItemProps extends OperatorHandlers {
   onDelete?: () => void;
   /** Agent replies only: stops the running turn. */
   onStopAgent?: (turnId: string) => void;
+  /** Agent replies that produced a proposal: renders its card below the text. */
+  renderProposal?: (proposalId: string) => ReactNode;
   /** Show "commented on <operator>" for anchored comment threads. Default true. */
   showAnchor?: boolean;
   /** Show the "N replies" row for thread roots. Default true. */
@@ -43,6 +45,7 @@ export function MessageItem({
   onEdit,
   onDelete,
   onStopAgent,
+  renderProposal,
   showAnchor = true,
   showThreadSummary = true,
 }: MessageItemProps) {
@@ -176,6 +179,7 @@ export function MessageItem({
               </p>
             )}
             {agentMeta.status === "cancelled" && <p className="text-[12.5px] text-ink-3 italic">Stopped.</p>}
+            {agentMeta.proposalId && renderProposal?.(agentMeta.proposalId)}
           </div>
         ) : (
           <div className="text-[13.5px] leading-relaxed text-ink">

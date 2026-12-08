@@ -3,6 +3,7 @@
  * Figma-style comments anchored to operators, @mentions, #operator references, reactions.
  */
 import { z } from "zod";
+import type { WorkflowFrame } from "./proposals";
 
 export const MAX_TEXT_LENGTH = 8000;
 export const MAX_PARTS = 200;
@@ -66,6 +67,8 @@ export const AgentMetaSchema = z.object({
   steps: z.array(AgentStepSchema),
   model: z.string().optional(),
   error: z.string().optional(),
+  /** Set when the turn produced a proposal (M5): the reply shows its card. */
+  proposalId: z.string().optional(),
 });
 export type AgentMeta = z.infer<typeof AgentMetaSchema>;
 
@@ -208,4 +211,6 @@ export type ServerFrame =
   | { type: "chat.created" | "chat.updated"; topic: string; chat: Omit<Chat, "unreadCount"> }
   | { type: "typing"; topic: string; chatId: string; threadRootId: string | null; user: { uid: number; name: string } }
   | { type: "pong" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** Proposals, locks, annotations, settings (M5), on workflow:<wid>. */
+  | WorkflowFrame;

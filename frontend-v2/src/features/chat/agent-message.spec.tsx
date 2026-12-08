@@ -201,4 +201,15 @@ describe("agent messages", () => {
     await user.click(screen.getByRole("button", { name: "Reply in thread" }));
     expect(onOpenThread).toHaveBeenCalled();
   });
+
+  it("renders the proposal slot below the agent text when the turn produced a proposal", () => {
+    const message = agentMessage({ status: "done", proposalId: "p-1" });
+    renderAgent(message, { renderProposal: id => <div data-testid="slot">proposal {id}</div> });
+    expect(screen.getByTestId("slot")).toHaveTextContent("proposal p-1");
+  });
+
+  it("does not render the proposal slot without a proposal id", () => {
+    renderAgent(agentMessage({ status: "done" }), { renderProposal: () => <div data-testid="slot" /> });
+    expect(screen.queryByTestId("slot")).toBeNull();
+  });
 });

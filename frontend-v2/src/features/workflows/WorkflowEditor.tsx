@@ -1,5 +1,5 @@
 import { addOperator, newOperatorFromSchema, type OperatorMetadata, type Point } from "@texera-v2/protocol";
-import { Boxes, Eye, MessageSquarePlus, MousePointer2, WifiOff } from "lucide-react";
+import { Boxes, Eye, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
@@ -16,6 +16,16 @@ import { colorFor } from "@/components/ui/avatar-utils";
 import { useChatEvents, useChats, useComments, useMembers } from "@/features/chat-data";
 import type { CommentPin } from "@/features/canvas/flow-mapping";
 import { ChatPanel, type DraftComment } from "./ChatPanel";
+import { ProposalSlot } from "./ProposalSlot";
+import { AgentSettingsDialog } from "@/features/agent-settings";
+import {
+  locksByOperator,
+  proposalById,
+  useBreakLock,
+  useResolveAnnotation,
+  useUpdateAgentSettings,
+  useWorkflowAgentState,
+} from "@/features/workflow-state";
 
 export function WorkflowEditor({ wid }: { wid: number }) {
   const token = useSession(s => s.token);
@@ -68,6 +78,29 @@ export function WorkflowEditor({ wid }: { wid: number }) {
   const events = useChatEvents({ wid, chatIds, activeChatId });
   const members = useMembers(wid);
   const comments = useComments(activeChatId);
+
+  // ---- agent proposals, locks, annotations (M5) ----
+  const agentState = useWorkflowAgentState(wid);
+  const breakLock = useBreakLock(wid);
+  const resolveAnnotation = useResolveAnnotation();
+  const updateSettings = useUpdateAgentSettings(wid);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const previewProposal = previewId && agentState.data ? proposalById(agentState.data, previewId) : undefined;
+  // Only pending proposals can be previewed; the memo keeps the commands array stable for the canvas.
+  const preview = useMemo(
+    () =>
+      previewProposal?.status === "pending"
+        ? {
+            proposalId: previewProposal.id,
+            commands: previewProposal.commands,
+            label: `proposal #${previewProposal.number}`,
+          }
+        : null,
+    [previewProposal],
+  );
+  const locks = useMemo(() => (agentState.data ? locksByOperator(agentState.data) : undefined), [agentState.data]);
+  const canWrite = agentState.data?.canWrite ?? false;
 
   const operatorLabel = (id: string) => {
     const op = graph.operators.find(o => o.operatorID === id);
@@ -138,6 +171,19 @@ export function WorkflowEditor({ wid }: { wid: number }) {
         {activeChatId && chats.data && user ? (
           <ChatPanel
             wid={wid}
+            renderProposal={id => (
+              <ProposalSlot
+                proposalId={id}
+                state={agentState.data}
+                operatorName={operatorLabel}
+                typeName={type => typeLabels[type]}
+                previewId={preview?.proposalId ?? null}
+                onPreview={setPreviewId}
+                onHoverOperators={setHighlighted}
+                meUid={user.uid}
+                meIsOwner={(members.data ?? []).some(m => m.uid === user.uid && m.access === "OWNER")}
+              />
+            )}
             chats={chats.data}
             activeChatId={activeChatId}
             onSelectChat={id => {
@@ -211,6 +257,15 @@ export function WorkflowEditor({ wid }: { wid: number }) {
               setThreadRootId(pin.latestRootId);
             }
           }}
+          preview={preview}
+          locks={locks}
+          annotations={agentState.data?.annotations}
+          onResolveAnnotation={canWrite ? id => resolveAnnotation.mutate(id) : undefined}
+          onOpenAnnotationMessage={a => {
+            if (!a.messageId) return;
+            setDraftComment(null);
+            setThreadRootId(a.messageId);
+          }}
           commentMode={tool === "comment"}
           onComment={id => {
             setTool("select");
@@ -229,7 +284,29 @@ export function WorkflowEditor({ wid }: { wid: number }) {
 
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex items-center gap-2">
           <StatusPill status={session.status} readOnly={session.readOnly} />
+          {agentState.data && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[11.5px] text-ink-2 hover:text-ink"
+              title="Texera agent settings"
+            >
+              <Sparkles size={12} className="text-agent" />
+              {agentState.data.settings.edit === "auto" ? "Texera applies changes" : "Texera proposes changes"}
+            </button>
+          )}
         </div>
+        {agentState.data && (
+          <AgentSettingsDialog
+            open={settingsOpen}
+            settings={agentState.data.settings}
+            canEdit={canWrite}
+            saving={updateSettings.isPending}
+            error={updateSettings.error ? `Couldn't save: ${updateSettings.error.message}` : null}
+            onSave={changes => updateSettings.mutate(changes, { onSuccess: () => setSettingsOpen(false) })}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
 
         <PeerList peers={session.peers} />
 
@@ -247,6 +324,8 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           schema={selectedSchema}
           origin={origin}
           readOnly={readOnly}
+          lockedBy={locks?.[selectedOp.operatorID]?.holderLabel ?? null}
+          onBreakLock={canWrite ? () => breakLock.mutate(selectedOp.operatorID) : undefined}
           onClose={() => selectOperators([])}
         />
       )}

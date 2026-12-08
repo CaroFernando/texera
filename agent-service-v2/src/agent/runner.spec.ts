@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { APICallError } from "ai";
+import { APICallError, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import {
+  type AutonomySettings,
   chatTopic,
   MAX_MESSAGE_LENGTH,
   MAX_TEXT_LENGTH,
@@ -13,7 +14,7 @@ import {
 import { createTestChat, makeUser } from "../chat/testkit";
 import { createMemoryChangeStore } from "../ledger/store";
 import { createMetadataService } from "../texera/metadata";
-import { CATALOG_FIXTURE, operator, sleep, streamFor, waitFor, workflow } from "./fixtures";
+import { CATALOG_FIXTURE, fakeProposalPort, operator, sleep, streamFor, waitFor, workflow } from "./fixtures";
 import {
   capParts,
   createAgentRunner,
@@ -31,7 +32,7 @@ const TERMINAL = ["done", "failed", "cancelled"];
 
 interface SetupOptions {
   streams?: ReturnType<typeof streamFor>[];
-  doStream?: () => Promise<never>;
+  doStream?: (options: { prompt: unknown }) => Promise<unknown>;
   content?: WorkflowContent;
   workflowError?: string;
   /** Holds the workflow load until released, to cancel a turn while it is being prepared. */
@@ -40,6 +41,9 @@ interface SetupOptions {
   failFinalUpdates?: number;
   /** Holds reply creation until released, to cancel a turn while its setup is still running. */
   holdReply?: Promise<void>;
+  settings?: Partial<AutonomySettings>;
+  /** The requester has read-only access to the workflow. */
+  readonly?: boolean;
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -56,9 +60,10 @@ async function setup(opts: SetupOptions = {}) {
     },
   });
   const store = createMemoryAgentStore();
+  const proposals = fakeProposalPort(opts.settings);
   const ledger = createMemoryChangeStore();
   const model = new MockLanguageModelV4({
-    doStream: opts.doStream ?? opts.streams ?? [],
+    doStream: (opts.doStream ?? opts.streams ?? []) as never,
   });
   const content = opts.content ?? workflow([operator("op-1", "Filter", { predicate: "a > 1" })]);
   const catalog = createMetadataService("http://texera.test", {
@@ -91,6 +96,8 @@ async function setup(opts: SetupOptions = {}) {
     catalog,
     model: () => model,
     modelId: "test-model",
+    proposals: proposals.port,
+    workflowAccess: async () => ({ readonly: opts.readonly ?? false }),
     maxSteps: 5,
     contextChars: 120_000,
     logger: silent,
@@ -134,6 +141,7 @@ async function setup(opts: SetupOptions = {}) {
     user: alice.user,
     /** The turn id the runner gave the reply being created (empty until one is). */
     replyTurnId: () => createdTurnId,
+    proposals,
   };
 }
 
@@ -658,5 +666,195 @@ describe("hardening", () => {
     expect((await s.store.getTurn(s.replyTurnId()))?.status).toBe("cancelled");
     const [reply] = await s.agentReplies();
     expect(reply.agent?.status).toBe("cancelled");
+  });
+
+  it("a turn with edits becomes a proposal: the draft goes to the port and the reply carries the proposal id", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          toolCall: {
+            id: "a1",
+            name: "addOperator",
+            input: {
+              operatorType: "Filter",
+              after: "op-1",
+              properties: { predicate: "a > 2" },
+              rationale: "Keep only rows above two",
+            },
+          },
+        }),
+        streamFor({ text: ["I've proposed a second filter."] }),
+      ],
+    });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.proposals.created).toHaveLength(1);
+    const input = s.proposals.created[0];
+    expect(input).toMatchObject({
+      wid: 7,
+      chatId: s.chatId,
+      mode: "propose",
+      title: "Keep only rows above two",
+      agent: { handle: "texera", name: "Texera" },
+    });
+    expect(input.commands.map(c => c.op)).toEqual(["addOperator", "addLink"]);
+    const [reply] = await s.agentReplies();
+    expect(input.messageId).toBe(reply.id);
+    expect(reply.agent?.proposalId).toBe("proposal-1");
+    expect(reply.parts).toEqual([{ type: "text", text: "I've proposed a second filter." }]);
+    expect(s.proposals.released).toEqual([]);
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain("Edit mode: propose");
+  });
+
+  it("a turn with no edits creates no proposal", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["Just an answer."] })] });
+    await s.post([...text("explain "), MENTION]);
+    await s.waitTerminal();
+    expect(s.proposals.created).toHaveLength(0);
+    expect((await s.agentReplies())[0].agent?.proposalId).toBeUndefined();
+  });
+
+  it("when the model wrote no text, the reply says what was proposed", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          toolCall: {
+            id: "a1",
+            name: "annotate",
+            input: { operatorId: "op-1", text: "Keeps big rows", rationale: "Explains the filter" },
+          },
+        }),
+        streamFor({ text: [] }),
+      ],
+    });
+    await s.post([...text("explain the filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+    const [reply] = await s.agentReplies();
+    expect(reply.parts).toEqual([{ type: "text", text: "I've proposed 1 change." }]);
+  });
+
+  it("a read-only requester gets proposals even when the workflow would apply edits automatically", async () => {
+    const s = await setup({
+      settings: { edit: "auto" },
+      readonly: true,
+      streams: [
+        streamFor({
+          toolCall: { id: "a1", name: "annotate", input: { operatorId: "op-1", text: "x", rationale: "why" } },
+        }),
+        streamFor({ text: ["noted"] }),
+      ],
+    });
+    await s.post([...text("note it "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+    expect(s.proposals.created[0].mode).toBe("propose");
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain("Edit mode: propose");
+  });
+
+  it("a read-only requester without edit rights gets no edit tools", async () => {
+    const s = await setup({
+      settings: { readOnlyUsersCanTrigger: { edit: false, run: false } },
+      readonly: true,
+      streams: [streamFor({ text: ["answer"] })],
+    });
+    await s.post([...text("change it "), MENTION]);
+    await s.waitTerminal();
+    const names = (s.model.doStreamCalls[0].tools ?? []).map(t => t.name);
+    expect(names).toContain("getWorkflow");
+    expect(names).not.toContain("addOperator");
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain("Edit mode: read-only");
+  });
+
+  it("a failed turn releases its turn locks and creates no proposal", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          toolCall: {
+            id: "a1",
+            name: "setProperties",
+            input: { operatorId: "op-1", set: { predicate: "a > 9" }, rationale: "tighten" },
+          },
+        }),
+        {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { type: "error", error: new Error("boom") },
+            ],
+          }),
+        },
+      ],
+    });
+    await s.post([...text("tighten it "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("failed");
+    expect(s.proposals.created).toHaveLength(0);
+    expect(s.proposals.released).toEqual([reply.agent!.turnId]);
+    expect(s.proposals.locks.size).toBe(0);
+  });
+
+  it("a cancelled turn releases its turn locks", async () => {
+    const deltas = Array.from({ length: 40 }, (_, i) => `part${i} `);
+    const s = await setup({
+      streams: [
+        streamFor({
+          toolCall: {
+            id: "a1",
+            name: "setProperties",
+            input: { operatorId: "op-1", set: { predicate: "a > 9" }, rationale: "tighten" },
+          },
+        }),
+        streamFor({ text: deltas }, { chunkDelayInMs: 15 }),
+      ],
+    });
+    await s.post([...text("tighten it "), MENTION]);
+    await waitFor(() => s.frames.some(f => f.type === "message.delta"));
+    const [reply] = await s.agentReplies();
+    expect(s.proposals.locks.has("op-1")).toBe(true);
+    expect(await s.runner.cancel(reply.agent!.turnId)).toBe("cancelled");
+    await s.waitTerminal();
+    await s.runner.idle();
+    expect(s.proposals.released).toEqual([reply.agent!.turnId]);
+    expect(s.proposals.locks.size).toBe(0);
+    expect(s.proposals.created).toHaveLength(0);
+  });
+
+  it("a proposed operator cited in the answer renders as an operatorRef with its friendly label", async () => {
+    // The second model call cites the operator the first call added, read back from the tool result in the prompt.
+    const s = await setup({
+      doStream: async ({ prompt }) => {
+        const added = JSON.stringify(prompt).match(/Filter-operator-[0-9a-f-]{36}/);
+        if (added) return streamFor({ text: [`[[op:${added[0]}]] keeps the big rows.`] });
+        return streamFor({
+          toolCall: {
+            id: "a1",
+            name: "addOperator",
+            input: { operatorType: "Filter", properties: { predicate: "a > 2" }, rationale: "Keep only big rows" },
+          },
+        });
+      },
+    });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    const ref = reply.parts.find(p => p.type === "operatorRef");
+    expect(ref).toMatchObject({ type: "operatorRef", label: "Filter" });
+    expect(reply.parts.every(p => p.type !== "text" || !p.text.includes("-operator-"))).toBe(true);
+  });
+
+  it("the prompt tells the model the outline is already in its context and how many lookups to make", async () => {
+    const s = await setup({ streams: [streamFor({ text: ["ok"] })] });
+    await s.post([...text("what is this "), MENTION]);
+    await s.waitTerminal();
+    const prompt = JSON.stringify(s.model.doStreamCalls[0].prompt);
+    expect(prompt).toContain("Usually 1 to 3 lookups are enough");
   });
 });

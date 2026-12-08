@@ -1,6 +1,14 @@
 /** Shared test data for the agent specs: a small workflow, a small operator catalog and scripted model streams. */
 import { simulateReadableStream } from "ai";
-import type { OperatorPredicate, WorkflowContent } from "@texera-v2/protocol";
+import {
+  DEFAULT_AUTONOMY,
+  lockedOperatorIds,
+  type AutonomySettings,
+  type OperatorPredicate,
+  type WorkflowContent,
+} from "@texera-v2/protocol";
+import type { AgentDraftInput } from "./runner";
+import type { ProposalPort } from "../proposals/port";
 
 export function operator(id: string, type = "Filter", props: Record<string, unknown> = {}): OperatorPredicate {
   return {
@@ -44,7 +52,7 @@ export const CATALOG_FIXTURE = {
     {
       operatorType: "PythonUDF",
       operatorVersion: "1",
-      jsonSchema: { type: "object" },
+      jsonSchema: { type: "object", properties: { code: { type: "string" } } },
       additionalMetadata: {
         userFriendlyName: "Python UDF",
         operatorGroupName: "Python",
@@ -101,4 +109,50 @@ export async function waitFor(predicate: () => boolean | Promise<boolean>, timeo
     if (Date.now() - started > timeoutMs) throw new Error("waitFor timed out");
     await sleep(5);
   }
+}
+
+/**
+ * In-memory ProposalPort for the agent specs: autonomy settings, turn locks with holders, and a record of every
+ * createFromDraft and releaseTurnLocks call.
+ */
+export function fakeProposalPort(settings: Partial<AutonomySettings> = {}) {
+  const locks = new Map<string, { turnId: string; agentName: string }>();
+  const created: AgentDraftInput[] = [];
+  const released: string[] = [];
+  const port: ProposalPort = {
+    async settings() {
+      return { ...DEFAULT_AUTONOMY, ...settings };
+    },
+    async locks(wid) {
+      return [...locks].map(([operatorId, held]) => ({
+        wid,
+        operatorId,
+        holder: { kind: "turn" as const, id: held.turnId, agentName: held.agentName },
+        acquiredAt: "2026-12-01T00:00:00Z",
+        expiresAt: "2026-12-01T00:30:00Z",
+      }));
+    },
+    async acquireTurnLocks(_wid, operatorIds, holder) {
+      for (const id of operatorIds) {
+        const held = locks.get(id);
+        if (held && held.turnId !== holder.turnId) {
+          return { ok: false, operatorId: id, heldBy: { kind: "turn", id: held.turnId, agentName: held.agentName } };
+        }
+      }
+      for (const id of operatorIds) locks.set(id, { turnId: holder.turnId, agentName: holder.agentName });
+      return { ok: true };
+    },
+    async releaseTurnLocks(_wid, turnId) {
+      for (const [id, held] of locks) if (held.turnId === turnId) locks.delete(id);
+      released.push(turnId);
+    },
+    async createFromDraft(input) {
+      created.push(input as AgentDraftInput);
+      for (const id of lockedOperatorIds(input.draftContent, input.commands)) {
+        locks.set(id, { turnId: input.turnId, agentName: input.agent.name });
+      }
+      return { id: `proposal-${created.length}` } as never;
+    },
+  };
+  return { port, locks, created, released };
 }

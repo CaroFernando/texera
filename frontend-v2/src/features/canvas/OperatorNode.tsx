@@ -1,8 +1,10 @@
 import { useState, type CSSProperties } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { Box } from "lucide-react";
+import { AlertTriangle, Box, Info, Lock, MessageSquareText } from "lucide-react";
+import type { Annotation } from "@texera-v2/protocol";
 import { cn } from "@/components/ui/cn";
 import type { OperatorFlowNode } from "./flow-mapping";
+import type { PreviewItem, PreviewKind } from "./preview-mapping";
 
 /** Operator icon from /operator_images; falls back to a generic glyph when the PNG is missing. */
 function OperatorIcon({ operatorType, size }: { operatorType: string; size: number }) {
@@ -26,20 +28,192 @@ function portTop(index: number, count: number): CSSProperties {
   return { top: `${((index + 1) / (count + 1)) * 100}%` };
 }
 
+const PREVIEW_TAG: Record<PreviewKind, string> = {
+  added: "Proposed",
+  modified: "Changed",
+  removed: "Will be removed",
+};
+const PREVIEW_TAG_CLASS: Record<PreviewKind, string> = {
+  added: "bg-agent-soft text-agent",
+  modified: "bg-lock-soft text-lock",
+  removed: "bg-err/10 text-err",
+};
+const PREVIEW_TITLE: Record<PreviewKind, string> = {
+  added: "Proposed operator",
+  modified: "Proposed change",
+  removed: "Proposed removal",
+};
+
+/** Hover card for a preview item: rationale and the property diff (old → new). */
+function PreviewTooltip({ preview }: { preview: PreviewItem }) {
+  return (
+    <div
+      role="tooltip"
+      className="pointer-events-none absolute top-0 left-[72px] z-20 hidden w-[240px] flex-col gap-1.5 rounded-lg border border-line bg-raised p-2.5 text-[11px] text-ink shadow-lg group-hover:flex"
+    >
+      <div className="font-semibold">{PREVIEW_TITLE[preview.kind]}</div>
+      {preview.rationales.map((r, i) => (
+        <p key={i} className="whitespace-pre-wrap text-ink-2">
+          {r}
+        </p>
+      ))}
+      {preview.changes.length > 0 ? (
+        <ul className="flex flex-col gap-0.5 font-mono text-[10.5px]">
+          {preview.changes.map(c => (
+            <li key={c.label} className="break-all">
+              <span className="text-ink-2">{c.label}: </span>
+              <span className="text-ink-3 line-through">{c.before}</span> → <span className="text-ink">{c.after}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const KIND_RANK: Record<Annotation["kind"], number> = { note: 1, explanation: 2, warning: 3 };
+const KIND_LABEL: Record<Annotation["kind"], string> = {
+  explanation: "Explanation",
+  note: "Note",
+  warning: "Warning",
+};
+
+function AnnotationKindIcon({ kind, size }: { kind: Annotation["kind"]; size: number }) {
+  if (kind === "warning") return <AlertTriangle size={size} aria-hidden="true" />;
+  if (kind === "note") return <MessageSquareText size={size} aria-hidden="true" />;
+  return <Info size={size} aria-hidden="true" />;
+}
+
+interface AnnotationMarkerProps {
+  displayName: string;
+  annotations: Annotation[];
+  onOpenMessage?: (annotation: Annotation) => void;
+  onResolve?: (id: string) => void;
+}
+
+/** Count marker on a node; click opens a popover with the annotation texts. */
+function AnnotationMarker({ displayName, annotations, onOpenMessage, onResolve }: AnnotationMarkerProps) {
+  const [open, setOpen] = useState(false);
+  const top = annotations.reduce<Annotation["kind"]>(
+    (best, a) => (KIND_RANK[a.kind] > KIND_RANK[best] ? a.kind : best),
+    annotations[0].kind,
+  );
+  const allDraft = annotations.every(a => a.status === "draft");
+  const count = annotations.length;
+
+  return (
+    <div
+      className="nodrag nopan absolute -bottom-1 -right-4 z-10"
+      onClick={e => e.stopPropagation()}
+      onPointerDown={e => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${count} annotation${count === 1 ? "" : "s"} on ${displayName}`}
+        onClick={() => setOpen(o => !o)}
+        className={cn(
+          "flex h-5 cursor-pointer items-center gap-1 rounded-full border bg-surface px-1.5 text-[10px] font-semibold text-ink shadow-sm",
+          allDraft ? "border-dashed border-line-strong text-ink-2 opacity-80" : "border-agent",
+        )}
+      >
+        <AnnotationKindIcon kind={top} size={11} />
+        <span>{count}</span>
+      </button>
+      {open ? (
+        <div
+          role="dialog"
+          aria-label={`Annotations on ${displayName}`}
+          className="absolute top-0 left-full z-30 ml-2 flex max-h-[320px] w-[280px] flex-col gap-2 overflow-auto rounded-lg border border-line bg-raised p-3 text-left text-ink shadow-lg"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-semibold">Annotations</span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close annotations"
+              className="cursor-pointer text-[11px] text-ink-3 hover:text-ink"
+            >
+              Close
+            </button>
+          </div>
+          <ul className="flex flex-col gap-2">
+            {annotations.map(a => (
+              <li key={a.id} className="flex flex-col gap-1 border-t border-line pt-2 first:border-t-0 first:pt-0">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+                  <span className="font-medium text-ink-2">{a.author.name}</span>
+                  <span>· {KIND_LABEL[a.kind]}</span>
+                  {a.status === "draft" ? (
+                    <span className="rounded border border-dashed border-line-strong px-1">Draft</span>
+                  ) : null}
+                </div>
+                {/* Plain text only: React escapes it, line breaks are kept. */}
+                <p className="text-[12px] leading-snug break-words whitespace-pre-wrap text-ink">{a.text}</p>
+                {onOpenMessage || onResolve ? (
+                  <div className="flex gap-3 text-[11px]">
+                    {onOpenMessage ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMessage(a)}
+                        className="cursor-pointer text-agent hover:underline"
+                      >
+                        Open in chat
+                      </button>
+                    ) : null}
+                    {onResolve ? (
+                      <button
+                        type="button"
+                        onClick={() => onResolve(a.id)}
+                        className="cursor-pointer text-ink-2 hover:text-ink hover:underline"
+                      >
+                        Resolve
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Texera-style operator: 60x60 square, icon, type above, display name below, gray port handles. */
 export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   const remote = data.remoteSelections;
   const remoteColor = remote[0]?.color;
+  const preview = data.preview;
+  const previewKind = preview?.kind;
+  const ghost = data.ghost === true;
   const outline = selected
     ? "0 0 0 2px var(--color-agent)"
-    : data.highlighted
-      ? "0 0 0 3px color-mix(in srgb, var(--color-agent) 45%, transparent)"
-      : remoteColor
-        ? `0 0 0 3px ${remoteColor}`
-        : undefined;
+    : previewKind === "modified"
+      ? "0 0 0 2px var(--color-agent)"
+      : data.highlighted
+        ? "0 0 0 3px color-mix(in srgb, var(--color-agent) 45%, transparent)"
+        : remoteColor
+          ? `0 0 0 3px ${remoteColor}`
+          : undefined;
+  const borderClass =
+    previewKind === "added"
+      ? "border-dashed border-agent"
+      : previewKind === "removed"
+        ? "border-dashed border-err"
+        : "border-line-strong";
+  const lockTitle = data.lock ? `Texera is editing this (${data.lock.holderLabel})` : undefined;
+  const annotations = !ghost && data.annotations && data.annotations.length > 0 ? data.annotations : null;
 
   return (
-    <div className={cn("relative h-[60px] w-[60px]", data.disabled && "opacity-50")}>
+    <div
+      className={cn(
+        "group relative h-[60px] w-[60px]",
+        data.disabled && "opacity-50",
+        previewKind === "added" && "opacity-70",
+        previewKind === "removed" && "opacity-50",
+      )}
+    >
       <div className="pointer-events-none absolute -top-[18px] left-1/2 -translate-x-1/2 text-[10px] whitespace-nowrap text-ink-3">
         {data.typeLabel}
       </div>
@@ -55,7 +229,8 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
 
       <div
         className={cn(
-          "grid h-[60px] w-[60px] place-items-center rounded-[var(--op-radius)] border-2 border-line-strong transition-[background-color,box-shadow]",
+          "grid h-[60px] w-[60px] place-items-center rounded-[var(--op-radius)] border-2 transition-[background-color,box-shadow]",
+          borderClass,
           selected ? "bg-agent-soft" : "bg-surface hover:bg-paper",
         )}
         style={{ boxShadow: outline }}
@@ -102,6 +277,39 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           <span className="text-[11px] font-semibold">{data.pin.count}</span>
         </button>
       )}
+
+      {lockTitle ? (
+        <span
+          role="img"
+          aria-label={lockTitle}
+          title={lockTitle}
+          className="absolute -top-2 -left-2 z-10 grid size-5 place-items-center rounded-full border border-lock bg-lock-soft text-lock shadow-sm"
+        >
+          <Lock size={11} aria-hidden="true" />
+        </span>
+      ) : null}
+
+      {annotations ? (
+        <AnnotationMarker
+          displayName={data.displayName}
+          annotations={annotations}
+          onOpenMessage={data.onOpenAnnotationMessage}
+          onResolve={data.onResolveAnnotation}
+        />
+      ) : null}
+
+      {previewKind ? (
+        <div
+          className={cn(
+            "pointer-events-none absolute top-[88px] left-1/2 -translate-x-1/2 rounded px-1.5 text-[10px] font-semibold whitespace-nowrap",
+            PREVIEW_TAG_CLASS[previewKind],
+          )}
+        >
+          {PREVIEW_TAG[previewKind]}
+        </div>
+      ) : null}
+
+      {preview ? <PreviewTooltip preview={preview} /> : null}
 
       <div className="pointer-events-none absolute top-[66px] left-1/2 flex -translate-x-1/2 flex-col items-center">
         <div className="max-w-[140px] truncate text-[13px] whitespace-nowrap text-ink">{data.displayName}</div>

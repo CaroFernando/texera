@@ -38,6 +38,8 @@ export interface ContextInput {
   compact: Compactor;
   /** The instruction at the end of the final user message. */
   task: string;
+  /** The edit mode this turn runs in, shown to the model (see prompts.editModeText). */
+  editMode?: string;
   /** Cancels compaction along with the turn. */
   abortSignal?: AbortSignal;
 }
@@ -88,6 +90,7 @@ function contextBlocks(input: ContextInput): string {
     `<workflow>\n${input.workflowOutline}\n</workflow>`,
     `<changes_since_your_last_reply>\n${changes}\n</changes_since_your_last_reply>`,
     `<selected_operators>${selection}</selected_operators>`,
+    `<edit_mode>\n${input.editMode ?? "Edit mode: read-only (you cannot change the workflow in this turn)"}\n</edit_mode>`,
     `<operator_catalog>\n${input.catalog}\n</operator_catalog>`,
   ].join("\n\n");
 }

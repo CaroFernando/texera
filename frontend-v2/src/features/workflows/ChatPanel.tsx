@@ -3,7 +3,7 @@
  * (back arrow), including Figma-style comment threads started from the canvas.
  */
 import type { Chat, Member, Part } from "@texera-v2/protocol";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import {
   ChannelHeader,
@@ -54,6 +54,8 @@ export interface ChatPanelProps {
   onDraftCommentDone(rootId: string | null): void;
   typing: Record<string, { uid: number; name: string; threadRootId: string | null }[]>;
   sendTyping(chatId: string, threadRootId: string | null): void;
+  /** Proposal card under agent replies that produced one (M5). */
+  renderProposal?: (proposalId: string) => ReactNode;
 }
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -164,6 +166,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             onOpenThread={id => props.onOpenThread(id)}
             onLoadOlder={() => void channel.fetchOlder()}
             hasOlder={channel.hasOlder}
+            renderProposal={props.renderProposal}
             {...actions}
           />
         )
@@ -235,6 +238,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
           onSelectOperator={props.onSelectOperator}
           onBack={() => props.onOpenThread(null)}
           typingNames={typingNames(props.typing, props.activeChatId, rootId)}
+          renderProposal={props.renderProposal}
           {...actions}
           composer={
             <Composer

@@ -8,9 +8,10 @@ import {
   setOperatorField,
   type OperatorSchema,
 } from "@texera-v2/protocol";
-import { X } from "lucide-react";
+import { Lock, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useOperator } from "./useOperator";
 import { buildUiSchema, cleanSchema } from "./schema-ui";
@@ -27,6 +28,10 @@ export interface PropertyPanelProps {
   origin: object;
   readOnly?: boolean;
   onClose?: () => void;
+  /** Label of the agent proposal or turn holding a lock on this operator (e.g. "proposal #4"). */
+  lockedBy?: string | null;
+  /** Shown as "Break lock" while the operator is locked. */
+  onBreakLock?: () => void;
 }
 
 type Props = Record<string, unknown>;
@@ -36,8 +41,24 @@ type Props = Record<string, unknown>;
  * short pause; only the keys the user changed are written, so concurrent edits to other keys
  * merge. Remote changes update the form, except for keys the user is editing.
  */
-export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = false, onClose }: PropertyPanelProps) {
+export function PropertyPanel({
+  doc,
+  operatorID,
+  schema,
+  origin,
+  readOnly = false,
+  onClose,
+  lockedBy = null,
+  onBreakLock,
+}: PropertyPanelProps) {
   const op = useOperator(doc, operatorID);
+  // A locked operator is shown read-only: nothing is written to the doc while the lock is held.
+  const locked = Boolean(lockedBy);
+  const isReadOnly = readOnly || locked;
+  const lockedRef = useRef(locked);
+  useEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
 
   const rjsfSchema = useMemo(() => (schema ? cleanSchema(schema.jsonSchema) : undefined), [schema]);
   const uiSchema = useMemo(() => (schema ? buildUiSchema(schema.jsonSchema) : undefined), [schema]);
@@ -68,6 +89,11 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
     clearTimeout(timer.current);
     timer.current = undefined;
     if (dirty.current.size === 0) return;
+    if (lockedRef.current) {
+      // Edits made before the lock arrived are dropped rather than written over the agent's work.
+      dirty.current.clear();
+      return;
+    }
     const set: Props = {};
     const unset: string[] = [];
     for (const key of dirty.current) {
@@ -83,6 +109,7 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
   useEffect(() => () => flush(), [flush]);
 
   const onFormChange = (data: IChangeEvent<Props>) => {
+    if (lockedRef.current) return;
     const next: Props = data.formData ?? {};
     const prev = latest.current;
     for (const key of new Set([...Object.keys(prev), ...Object.keys(next)])) {
@@ -100,7 +127,7 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
     if (nameDraft === null) return;
     const value = nameDraft.trim();
     setNameDraft(null);
-    if (value && value !== remoteName && readOperator(doc, operatorID)) {
+    if (!lockedRef.current && value && value !== remoteName && readOperator(doc, operatorID)) {
       setOperatorField(doc, operatorID, "customDisplayName", value, origin);
     }
   };
@@ -129,7 +156,7 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
           <Input
             aria-label="Display name"
             value={nameDraft ?? remoteName}
-            disabled={readOnly}
+            disabled={isReadOnly}
             onChange={e => setNameDraft(e.target.value)}
             onBlur={commitName}
             onKeyDown={e => {
@@ -155,6 +182,21 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
         ) : null}
       </header>
 
+      {locked ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-line bg-lock-soft px-3 py-2 text-[12px] text-ink"
+        >
+          <Lock size={13} aria-hidden="true" className="shrink-0 text-lock" />
+          <span className="min-w-0 flex-1 leading-snug">{`Texera is editing this operator — ${lockedBy}`}</span>
+          {onBreakLock ? (
+            <Button variant="outline" size="sm" onClick={onBreakLock} className="shrink-0">
+              Break lock
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="tx-props flex-1 overflow-auto p-3">
         <Form
           schema={rjsfSchema}
@@ -162,7 +204,7 @@ export function PropertyPanel({ doc, operatorID, schema, origin, readOnly = fals
           formData={form}
           validator={validator}
           liveValidate="onChange"
-          disabled={readOnly}
+          disabled={isReadOnly}
           noHtml5Validate
           idPrefix="prop"
           onChange={onFormChange}

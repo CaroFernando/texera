@@ -1,5 +1,6 @@
 import { APICallError, stepCountIs, streamText, type LanguageModel } from "ai";
 import {
+  DEFAULT_AUTONOMY,
   MAX_MESSAGE_LENGTH,
   MAX_TEXT_LENGTH,
   type AgentMeta,
@@ -19,6 +20,12 @@ import type { AgentStore } from "./store";
 import { AGENT_HANDLE } from "./profile";
 import { buildSystemPrompt } from "./prompts";
 import { createToolkit, type Toolkit } from "./tools";
+import { Draft } from "./draft";
+import { createEditTools } from "./edit-tools";
+import { editMode, type PolicyContext } from "./policy";
+import { editModeText } from "./prompts";
+import type { DraftInput, ProposalPort } from "../proposals/port";
+import { AGENT_NAME } from "./profile";
 import { operatorName, operatorNames, renderWorkflowOutline } from "./workflow-view";
 
 /** Text deltas are published at most this often. */
@@ -54,7 +61,16 @@ export interface Logger {
   error(obj: object, msg?: string): void;
 }
 
+/** What a turn's draft becomes: the proposal input plus the edit mode, which the port must honour. */
+export type AgentDraftInput = DraftInput & { mode: "propose" | "auto" };
+
 export interface AgentRunnerDeps {
+  /**
+   * Proposals, locks and autonomy settings (M5). Without it the runner is read-only: no edit tools, no proposals.
+   */
+  proposals?: ProposalPort;
+  /** Whether the requester may write to the workflow (texera access role). Without it the requester is read-only. */
+  workflowAccess?: (wid: number, token: string) => Promise<{ readonly: boolean }>;
   chat: AgentChatPort;
   repo: Pick<ChatRepo, "getMessage" | "listChannel" | "listThread">;
   store: AgentStore;
@@ -101,6 +117,9 @@ interface Job {
   /** Resolves once the turn row and the reply message exist. */
   ready: Promise<void>;
 }
+
+/** The first line of a text, for a proposal title fallback. */
+export const firstLine = (text: string) => text.split("\n")[0].trim() || "Proposed changes";
 
 export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -264,6 +283,16 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       return name ? `${name} (${id})` : id;
     });
 
+    // Edit mode (M5): the workflow's setting for writers; read-only requesters only get proposals, or nothing.
+    const port = deps.proposals;
+    const settings = port ? await port.settings(job.wid).catch(() => DEFAULT_AUTONOMY) : DEFAULT_AUTONOMY;
+    const access = deps.workflowAccess
+      ? await deps.workflowAccess(job.wid, job.token).catch(() => ({ readonly: true }))
+      : { readonly: true };
+    const ctx: PolicyContext = { requesterCanWrite: !access.readonly };
+    const mode = content && port ? editMode(settings, ctx) : "none";
+    const draft = content && port && mode !== "none" ? new Draft(content) : null;
+
     const existing = await deps.store.getSummary(job.chatId);
     const conversation = await loadConversation(job);
     const context = await buildContext({
@@ -276,19 +305,45 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       summary: existing,
       compact: createCompactor(deps.model(deps.modelId)),
       task: TASK,
+      editMode: editModeText(mode),
       abortSignal: job.controller.signal,
     });
     if (context.summary && context.summary !== existing) {
       await deps.store.putSummary(job.chatId, context.summary);
     }
 
-    const toolkit: Toolkit = createToolkit({
+    // Reads see the draft (pending edits marked "(proposed)"); edit tools only exist when the mode allows edits.
+    const read = createToolkit({
       wid: job.wid,
-      workflow: load,
+      workflow: async () => (draft ? draft.view() : load()),
       catalog: deps.catalog,
       ledger: deps.ledger,
+      proposed: () => draft?.proposedIds() ?? new Set<string>(),
     });
-    return { messages: context.messages, toolkit, lastSeen, labelsFrom: content };
+    const edit =
+      draft && port && mode !== "none"
+        ? createEditTools({
+            wid: job.wid,
+            turnId: job.turnId,
+            agentName: AGENT_NAME,
+            draft,
+            catalog: deps.catalog,
+            settings,
+            requesterCanWrite: ctx.requesterCanWrite,
+            port,
+          })
+        : null;
+    const editNames = new Set(edit ? Object.keys(edit.tools) : []);
+    const toolkit: Toolkit = edit
+      ? {
+          tools: { ...read.tools, ...edit.tools },
+          describeCall: (name, input) =>
+            editNames.has(name) ? edit.describeCall(name, input) : read.describeCall(name, input),
+          describeResult: (name, input, output) =>
+            editNames.has(name) ? edit.describeResult(name, input, output) : read.describeResult(name, input, output),
+        }
+      : read;
+    return { messages: context.messages, toolkit, lastSeen, labelsFrom: content, draft, mode };
   }
 
   async function labelsNow(job: Job, fallback: WorkflowContent | null): Promise<Map<string, string>> {
@@ -306,7 +361,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
     job: Job,
     status: FinalStatus,
     parts: Part[],
-    extra: { code?: AgentErrorCode; rawError?: string; usage?: unknown } = {},
+    extra: { code?: AgentErrorCode; rawError?: string; usage?: unknown; proposalId?: string } = {},
   ): Promise<void> {
     const { turnId, replyId } = job;
     const steps = job.steps.map(s =>
@@ -318,6 +373,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       steps: withSteps ? steps : [],
       model: deps.modelId,
       ...(extra.code ? { error: extra.code } : {}),
+      ...(extra.proposalId ? { proposalId: extra.proposalId } : {}),
     });
     const attempt = async (full: boolean) => {
       // The retry keeps the final parts and the status/error; only the steps may be dropped.
@@ -367,8 +423,16 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       timer ??= setTimeout(flush, FLUSH_MS);
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let labels = new Map<string, string>();
+    // Citation labels: the live workflow's operators plus this turn's proposed ones (not saved yet).
+    let liveLabels = new Map<string, string>();
+    let draftRef: Draft | null = null;
+    const currentLabels = () => {
+      const map = new Map(liveLabels);
+      for (const op of draftRef?.view().operators ?? []) map.set(op.operatorID, operatorName(op));
+      return map;
+    };
     let phase: "prepare" | "model" = "prepare";
+    let proposed = false;
 
     const flush = () => {
       if (timer) {
@@ -385,7 +449,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       flush();
       try {
         await deps.chat.updateReply(replyId, {
-          parts: textToParts(text, labels),
+          parts: textToParts(text, currentLabels()),
           agentMeta: { turnId, status, steps: job.steps.map(s => ({ ...s })), model: deps.modelId },
         });
       } catch (err) {
@@ -395,7 +459,8 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 
     try {
       const prep = await prepare(job);
-      labels = await labelsNow(job, prep.labelsFrom);
+      liveLabels = await labelsNow(job, prep.labelsFrom);
+      draftRef = prep.draft;
       if (job.controller.signal.aborted) {
         // Cancelled while the context was being prepared: the model is never called.
         await finish(job, "cancelled", []);
@@ -479,7 +544,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       flush();
 
       if (job.controller.signal.aborted) {
-        await finish(job, "cancelled", textToParts(text, labels));
+        await finish(job, "cancelled", textToParts(text, currentLabels()));
         return;
       }
       let usage: unknown;
@@ -488,7 +553,32 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       } catch {
         usage = undefined;
       }
-      await finish(job, "done", textToParts(text, labels), { usage });
+      let proposalId: string | undefined;
+      const draft = prep.draft;
+      if (draft && !draft.isEmpty() && deps.proposals) {
+        const count = draft.commands.length;
+        const input: AgentDraftInput = {
+          wid: job.wid,
+          chatId,
+          turnId,
+          messageId: replyId,
+          agent: { handle: AGENT_HANDLE, name: AGENT_NAME },
+          requestedBy: job.invokedBy,
+          token: job.token,
+          title: (draft.title ?? firstLine(draft.commands[0].rationale)).slice(0, 80),
+          commands: draft.commands,
+          draftContent: draft.base,
+          mode: prep.mode === "auto" ? "auto" : "propose",
+        };
+        const proposal = await deps.proposals.createFromDraft(input);
+        proposalId = proposal.id;
+        proposed = true;
+        // Presenting the proposal is the answer when the model wrote no text.
+        if (!text.trim()) {
+          text = `${input.mode === "auto" ? "I've applied" : "I've proposed"} ${count} change${count === 1 ? "" : "s"}.`;
+        }
+      }
+      await finish(job, "done", textToParts(text, currentLabels()), { usage, proposalId });
       try {
         const latest = await deps.ledger.latest(job.wid);
         if (latest && latest.id > prep.lastSeen) await deps.store.setLastSeen(chatId, AGENT_HANDLE, latest.id);
@@ -500,7 +590,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       if (held) appendText(held);
       flush();
       if (job.controller.signal.aborted || isAbort(err)) {
-        await finish(job, "cancelled", textToParts(text, labels));
+        await finish(job, "cancelled", textToParts(text, currentLabels()));
         return;
       }
       const code = errorCode(err, phase);
@@ -513,6 +603,12 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
     } finally {
       flush();
       jobs.delete(turnId);
+      // Turns that did not become a proposal give back their locks (failed, cancelled, or nothing to propose).
+      if (!proposed) {
+        await deps.proposals
+          ?.releaseTurnLocks(job.wid, turnId)
+          .catch(err => deps.logger.error({ err: safeErr(err), turnId }, "could not release the turn's locks"));
+      }
     }
   }
 

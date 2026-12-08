@@ -43,6 +43,11 @@ import { createAgentRunner, safeErr, type AgentRunner } from "./agent/runner";
 import { createDrizzleAgentStore } from "./agent/store";
 import { DEFAULT_AGENT_MODEL } from "./agent/profile";
 import { createWorkflowReader } from "./agent/workflow-view";
+import { createProposalChatPort } from "./chat/system";
+import { createDrizzleProposalRepo } from "./proposals/repo";
+import { proposalRoutes } from "./proposals/routes";
+import { createProposalService, type ProposalService } from "./proposals/service";
+import { createWorkflowWriter } from "./proposals/writer";
 
 const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -60,7 +65,11 @@ async function main() {
 
   const texera = createTexeraClient(env.TEXERA_DASHBOARD_SERVICE_ENDPOINT);
   const ledgerStore = createDrizzleChangeStore(db);
+  // The collab server reports user edits to the proposals service (proactive stale), which needs the collab
+  // server to write: reached through this ref.
+  const proposalsRef: { service?: ProposalService } = {};
   const collab = createCollabServer({
+    onUserChanges: (wid, user, before, after) => proposalsRef.service?.onUserChanges(wid, user, before, after),
     texera,
     docStore: createDrizzleDocStore(db),
     ledger: createLedger(ledgerStore),
@@ -90,6 +99,21 @@ async function main() {
       },
     },
   });
+  const proposals = createProposalService({
+    repo: createDrizzleProposalRepo(db),
+    writer: createWorkflowWriter({ collab }),
+    chat: createProposalChatPort({ repo: chatRepo, hub: chatHub }),
+    hub: chatHub,
+    texera,
+    collabState: collab.state,
+    ledger: ledgerStore,
+  });
+  proposalsRef.service = proposals;
+  const sweepTimer = setInterval(() => {
+    proposals.sweepExpired().catch(err => logger.error({ err: safeErr(err) }, "could not expire proposals"));
+  }, 60_000);
+  sweepTimer.unref();
+
   const modelId = resolveModelId(env.LLM_MODEL, DEFAULT_AGENT_MODEL);
   const llm = { baseURL: env.LLM_BASE_URL, apiKey: env.LLM_API_KEY, providerName: env.LLM_PROVIDER_NAME };
   const runner = createAgentRunner({
@@ -106,6 +130,8 @@ async function main() {
     modelId,
     maxSteps: env.AGENT_MAX_STEPS,
     contextChars: env.AGENT_CONTEXT_CHARS,
+    proposals,
+    workflowAccess: async (wid, token) => ({ readonly: (await texera.getWorkflow(wid, token)).readonly }),
     logger,
   });
   agentRef.runner = runner;
@@ -130,6 +156,8 @@ async function main() {
       listMembers: (wid, token) => listMembers(texera, wid, token, lookupUsers),
     },
   });
+
+  app.route("/", proposalRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: proposals }));
 
   const server = serve({ fetch: app.fetch, port: env.PORT }, info => {
     logger.info({ url: `http://localhost:${info.port}/api/v2/health` }, "agent-service-v2 listening");

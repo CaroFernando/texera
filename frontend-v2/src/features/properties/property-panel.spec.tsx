@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   EMPTY_WORKFLOW_CONTENT,
@@ -10,10 +10,10 @@ import {
   workflowToYDoc,
   type OperatorSchema,
 } from "@texera-v2/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { sampleMetadata } from "../test-fixtures";
-import { PropertyPanel } from "./PropertyPanel";
+import { PROPERTY_DEBOUNCE_MS, PropertyPanel } from "./PropertyPanel";
 
 const ORIGIN = { tag: "local-user" };
 const REMOTE = { tag: "remote-peer" };
@@ -137,5 +137,38 @@ describe("PropertyPanel", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Close properties" }));
     expect(closed).toEqual(["closed"]);
+  });
+
+  it("shows a lock banner, disables the form and writes nothing while locked", async () => {
+    const doc = docWithCsv();
+    renderPanel(doc, { lockedBy: "proposal #4" });
+
+    expect(screen.getByText("Texera is editing this operator — proposal #4")).toBeInTheDocument();
+    expect(screen.getByLabelText(FILE_LABEL)).toBeDisabled();
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
+
+    // Even a direct change event must not reach the doc while the lock is held.
+    fireEvent.change(screen.getByLabelText(FILE_LABEL), { target: { value: "x.csv" } });
+    await new Promise(r => setTimeout(r, PROPERTY_DEBOUNCE_MS + 50));
+    expect(readOperator(doc, CSV_ID)?.operatorProperties.fileName).not.toBe("x.csv");
+  });
+
+  it("calls onBreakLock from the Break lock button", async () => {
+    const onBreakLock = vi.fn();
+    renderPanel(docWithCsv(), { lockedBy: "proposal #4", onBreakLock });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Break lock" }));
+    expect(onBreakLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no Break lock button without a handler", () => {
+    renderPanel(docWithCsv(), { lockedBy: "proposal #4" });
+    expect(screen.queryByRole("button", { name: "Break lock" })).toBeNull();
+  });
+
+  it("shows no banner when not locked", () => {
+    renderPanel(docWithCsv(), { lockedBy: null });
+    expect(screen.queryByText(/Texera is editing this operator/)).toBeNull();
+    expect(screen.getByLabelText(FILE_LABEL)).not.toBeDisabled();
   });
 });

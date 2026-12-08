@@ -28,7 +28,8 @@ export function summarizeProperties(props: Record<string, unknown>): string {
 export const portRef = (port: LogicalPort) => `${port.operatorID}.${port.portID}`;
 
 /** Compact text outline of a workflow for prompts and tools. */
-export function renderWorkflowOutline(content: WorkflowContent): string {
+/** `proposed` marks operators this turn's draft adds or changes (pending, not yet applied). */
+export function renderWorkflowOutline(content: WorkflowContent, proposed?: Set<string>): string {
   const lines = [`Workflow: ${content.operators.length} operators, ${content.links.length} links`];
   if (content.operators.length === 0) lines.push("(no operators)");
   else {
@@ -36,7 +37,7 @@ export function renderWorkflowOutline(content: WorkflowContent): string {
     for (const op of content.operators) {
       const props = summarizeProperties(op.operatorProperties ?? {});
       lines.push(
-        `- [${op.operatorID}] ${operatorName(op)} (type ${op.operatorType})${op.isDisabled ? " DISABLED" : ""}` +
+        `- [${op.operatorID}] ${operatorName(op)} (type ${op.operatorType})${op.isDisabled ? " DISABLED" : ""}${proposed?.has(op.operatorID) ? " (proposed)" : ""}` +
           (props ? ` props: ${props}` : ""),
       );
     }

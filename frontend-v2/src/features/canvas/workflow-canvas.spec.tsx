@@ -1,8 +1,9 @@
 import "./test-dom";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import * as Y from "yjs";
 import { addLink, addOperator, type OperatorPredicate } from "@texera-v2/protocol";
 import { describe, expect, it, vi } from "vitest";
+import type { Command } from "@texera-v2/protocol";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { deleteSelection } from "./graph-edits";
 
@@ -85,5 +86,143 @@ describe("WorkflowCanvas", () => {
     render(<WorkflowCanvas doc={doc} origin={origin} readOnly selection={["a"]} onSelectionChange={() => {}} />);
     fireEvent.keyDown(window, { key: "Delete" });
     expect(doc.getMap("operatorIDMap").size).toBe(2);
+  });
+});
+
+describe("WorkflowCanvas proposal overlay", () => {
+  const addCount: Command[] = [
+    {
+      id: "c1",
+      op: "addOperator",
+      operator: op("c"),
+      position: { x: 400, y: 0 },
+      rationale: "Count the rows",
+    },
+  ];
+
+  it("draws proposed operators as ghosts without writing to the doc", () => {
+    const doc = docWithTwoOperators();
+    const { container } = render(
+      <WorkflowCanvas
+        doc={doc}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        preview={{ proposalId: "p1", commands: addCount, label: "Count" }}
+      />,
+    );
+    expect(container.querySelectorAll(".react-flow__node")).toHaveLength(3);
+    expect(screen.getByText("Proposed")).toBeInTheDocument();
+    expect(screen.getByText("Count the rows")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Preview · Count");
+    expect(container.querySelector("[data-proposal-id=p1]")).not.toBeNull();
+    expect(doc.getMap("operatorIDMap").size).toBe(2);
+  });
+
+  it("draws the removed operator with its tag while it stays in the doc", () => {
+    const doc = docWithTwoOperators();
+    render(
+      <WorkflowCanvas
+        doc={doc}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        preview={{
+          proposalId: "p1",
+          commands: [{ id: "c1", op: "removeOperator", operatorId: "b", rationale: "Unused" }],
+        }}
+      />,
+    );
+    expect(screen.getByText("Will be removed")).toBeInTheDocument();
+    expect(doc.getMap("operatorIDMap").size).toBe(2);
+  });
+
+  it("shows annotation markers for live operators only", () => {
+    const doc = docWithTwoOperators();
+    render(
+      <WorkflowCanvas
+        doc={doc}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        annotations={[
+          {
+            id: "an1",
+            wid: 1,
+            operatorId: "a",
+            kind: "note",
+            text: "Look here",
+            author: { kind: "user", uid: 1, name: "Ana" },
+            proposalId: null,
+            chatId: null,
+            messageId: null,
+            status: "active",
+            createdAt: "2026-12-07T00:00:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByLabelText("1 annotation on Filter")).toBeInTheDocument();
+  });
+});
+
+describe("WorkflowCanvas locks", () => {
+  const locks = { a: { holderLabel: "proposal #4" } };
+
+  it("shows a lock badge on a locked operator", () => {
+    render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        locks={locks}
+      />,
+    );
+    expect(screen.getByLabelText("Texera is editing this (proposal #4)")).toBeInTheDocument();
+  });
+
+  it("does not delete a locked operator on Delete", () => {
+    const doc = docWithTwoOperators();
+    const onSelectionChange = vi.fn();
+    render(
+      <WorkflowCanvas
+        doc={doc}
+        origin={origin}
+        selection={["a"]}
+        onSelectionChange={onSelectionChange}
+        locks={locks}
+      />,
+    );
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect([...doc.getMap("operatorIDMap").keys()].sort()).toEqual(["a", "b"]);
+    expect(doc.getMap("operatorLinkMap").size).toBe(1);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("still deletes an unlocked operator that is not linked to a locked one", () => {
+    const doc = docWithTwoOperators();
+    addOperator(doc, op("c"), { x: 400, y: 0 }, origin);
+    render(<WorkflowCanvas doc={doc} origin={origin} selection={["c"]} onSelectionChange={() => {}} locks={locks} />);
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect([...doc.getMap("operatorIDMap").keys()].sort()).toEqual(["a", "b"]);
+  });
+
+  it("keeps the link to a locked operator when its other end is deleted", () => {
+    const doc = docWithTwoOperators();
+    addOperator(doc, op("c"), { x: 400, y: 0 }, origin);
+    addLink(
+      doc,
+      {
+        linkID: "l2",
+        source: { operatorID: "c", portID: "output-0" },
+        target: { operatorID: "a", portID: "input-0" },
+      },
+      origin,
+    );
+    render(<WorkflowCanvas doc={doc} origin={origin} selection={["c"]} onSelectionChange={() => {}} locks={locks} />);
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(doc.getMap("operatorIDMap").has("c")).toBe(true);
+    expect(doc.getMap("operatorLinkMap").has("l2")).toBe(true);
   });
 });

@@ -17,6 +17,8 @@ export interface ToolkitDeps {
   workflow(): Promise<WorkflowContent>;
   catalog: MetadataService;
   ledger: ChangeStore;
+  /** Ids this turn's draft adds or changes; marked "(proposed)" in reads. */
+  proposed?: () => Set<string>;
 }
 
 export interface Toolkit {
@@ -62,7 +64,8 @@ export function createToolkit(deps: ToolkitDeps): Toolkit {
     getWorkflow: tool({
       description: "Read the whole workflow: its operators, their key settings and the links between them.",
       inputSchema: z.object({}),
-      execute: async () => safely(async () => ({ outline: renderWorkflowOutline(await deps.workflow()) })),
+      execute: async () =>
+        safely(async () => ({ outline: renderWorkflowOutline(await deps.workflow(), deps.proposed?.()) })),
     }),
 
     getOperator: tool({
@@ -79,6 +82,7 @@ export function createToolkit(deps: ToolkitDeps): Toolkit {
               type: op.operatorType,
               name: operatorName(op),
               disabled: op.isDisabled === true,
+              proposed: deps.proposed?.().has(op.operatorID) ?? false,
               settings: summarizeProperties(op.operatorProperties ?? {}),
             },
           };

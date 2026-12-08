@@ -53,11 +53,25 @@ export default defineConfig({
     react(),
     tailwindcss(),
     {
-      // The shared protocol package lives outside this project root, so Vite does not watch it by default:
-      // without this, protocol changes keep being served stale until a restart.
+      // The shared protocol package lives outside this project root, so Vite does not watch it by default.
+      // With preserveSymlinks its modules are known by their node_modules path, while the watcher reports the
+      // real path: map one to the other, drop the stale modules and reload the page.
       name: "watch-protocol",
       configureServer(server) {
-        server.watcher.add(path.resolve(__dirname, "../agent-service-v2/protocol/src"));
+        const real = path.resolve(__dirname, "../agent-service-v2/protocol/src");
+        const linked = path.resolve(__dirname, "node_modules/@texera-v2/protocol/src");
+        server.watcher.add(real);
+        const onFile = (file: string) => {
+          if (!file.startsWith(real) || file.endsWith(".spec.ts")) return;
+          for (const candidate of [file, linked + file.slice(real.length)]) {
+            for (const mod of server.moduleGraph.getModulesByFile(candidate) ?? []) {
+              server.moduleGraph.invalidateModule(mod);
+            }
+          }
+          server.ws.send({ type: "full-reload" });
+        };
+        server.watcher.on("change", onFile);
+        server.watcher.on("add", onFile);
       },
     },
   ],

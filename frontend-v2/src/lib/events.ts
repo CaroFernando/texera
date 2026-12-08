@@ -1,4 +1,14 @@
-import { ChatSchema, EVENTS_PATH, MessageSchema, type ClientFrame, type ServerFrame } from "@texera-v2/protocol";
+import {
+  AnnotationSchema,
+  AutonomySettingsSchema,
+  ChatSchema,
+  EVENTS_PATH,
+  LockSchema,
+  MessageSchema,
+  ProposalSchema,
+  type ClientFrame,
+  type ServerFrame,
+} from "@texera-v2/protocol";
 import { z } from "zod";
 
 export type EventStatus = "connecting" | "open" | "closed";
@@ -75,6 +85,30 @@ const TypingSchema = z.object({
 const PongSchema = z.object({ type: z.literal("pong") });
 const ErrorFrameSchema = z.object({ type: z.literal("error"), message: z.string() });
 
+const ProposalFrameSchema = z.object({
+  type: z.enum(["proposal.created", "proposal.updated"]),
+  topic: z.string(),
+  proposal: ProposalSchema,
+});
+const LockAcquiredSchema = z.object({ type: z.literal("lock.acquired"), topic: z.string(), lock: LockSchema });
+const LockReleasedSchema = z.object({
+  type: z.literal("lock.released"),
+  topic: z.string(),
+  wid: z.number().int(),
+  operatorId: z.string(),
+});
+const AnnotationFrameSchema = z.object({
+  type: z.enum(["annotation.created", "annotation.updated"]),
+  topic: z.string(),
+  annotation: AnnotationSchema,
+});
+const SettingsUpdatedSchema = z.object({
+  type: z.literal("settings.updated"),
+  topic: z.string(),
+  wid: z.number().int(),
+  settings: AutonomySettingsSchema,
+});
+
 const ServerFrameSchema = z.union([
   SubscribedSchema,
   MessageFrameSchema,
@@ -84,6 +118,11 @@ const ServerFrameSchema = z.union([
   TypingSchema,
   PongSchema,
   ErrorFrameSchema,
+  ProposalFrameSchema,
+  LockAcquiredSchema,
+  LockReleasedSchema,
+  AnnotationFrameSchema,
+  SettingsUpdatedSchema,
 ]);
 
 /** Validates a decoded server frame. Returns null for anything that does not match the protocol. */

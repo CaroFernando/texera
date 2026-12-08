@@ -32,6 +32,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -238,3 +239,81 @@ export const agentLastSeen = v2Schema.table(
   },
   table => [primaryKey({ columns: [table.chatId, table.agentHandle] })],
 );
+
+/* ------------------------------------------------------------ proposals (M5) ------------------------------------------------------------ */
+
+export const proposal = v2Schema.table(
+  "proposal",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    wid: integer("wid").notNull(),
+    number: integer("number").notNull(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id"),
+    turnId: uuid("turn_id").notNull(),
+    agentHandle: text("agent_handle").notNull(),
+    agentName: text("agent_name").notNull(),
+    requestedByUid: integer("requested_by_uid").notNull(),
+    requestedByName: text("requested_by_name").notNull(),
+    title: text("title").notNull(),
+    commands: jsonb("commands").notNull(),
+    baseRevisions: jsonb("base_revisions").notNull(),
+    /** Workflow content the commands were drafted against (for stale/lock computation). */
+    draftContent: jsonb("draft_content"),
+    /** Inverse commands computed at accept time (for revert), plus the hashes the accept produced. */
+    revertCommands: jsonb("revert_commands"),
+    appliedRevisions: jsonb("applied_revisions"),
+    status: text("status").notNull(),
+    mode: text("mode").notNull(),
+    conflicts: jsonb("conflicts").notNull().default([]),
+    decidedByUid: integer("decided_by_uid"),
+    decidedByName: text("decided_by_name"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [
+    index("proposal_wid_idx").on(table.wid, table.createdAt),
+    uniqueIndex("proposal_wid_number_uq").on(table.wid, table.number),
+  ],
+);
+
+export const operatorLock = v2Schema.table(
+  "operator_lock",
+  {
+    wid: integer("wid").notNull(),
+    operatorId: text("operator_id").notNull(),
+    holderKind: text("holder_kind").notNull(),
+    holderId: text("holder_id").notNull(),
+    agentName: text("agent_name").notNull(),
+    acquiredAt: timestamp("acquired_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  table => [primaryKey({ columns: [table.wid, table.operatorId] })],
+);
+
+export const annotation = v2Schema.table(
+  "annotation",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    wid: integer("wid").notNull(),
+    operatorId: text("operator_id").notNull(),
+    kind: text("kind").notNull(),
+    text: text("text").notNull(),
+    author: jsonb("author").notNull(),
+    proposalId: uuid("proposal_id"),
+    chatId: uuid("chat_id"),
+    messageId: uuid("message_id"),
+    status: text("status").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [index("annotation_wid_idx").on(table.wid, table.status)],
+);
+
+export const workflowAgentSettings = v2Schema.table("workflow_agent_settings", {
+  wid: integer("wid").primaryKey(),
+  settings: jsonb("settings").notNull(),
+  updatedByUid: integer("updated_by_uid"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

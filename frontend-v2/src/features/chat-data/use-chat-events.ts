@@ -4,6 +4,7 @@ import { chatTopic, workflowTopic } from "@texera-v2/protocol";
 import { createEventSocket, eventsUrl, type EventSocket, type EventStatus } from "@/lib/events";
 import { getToken, useSession } from "@/lib/session";
 import { queryKeys } from "@/lib/query";
+import { applyWorkflowFrame, agentStateKey, isWorkflowFrame } from "../workflow-state";
 import { applyFrame } from "./cache";
 
 /** How long a typing indicator stays visible without a new typing frame. */
@@ -16,6 +17,7 @@ function refetchAfterReconnect(queryClient: QueryClient, wid: number): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.commentLists });
   void queryClient.invalidateQueries({ queryKey: queryKeys.threads });
   void queryClient.invalidateQueries({ queryKey: queryKeys.members(wid) });
+  void queryClient.invalidateQueries({ queryKey: agentStateKey(wid) });
 }
 
 export interface TypingUser {
@@ -106,6 +108,10 @@ export function useChatEvents({ wid, chatIds, activeChatId }: UseChatEventsOptio
       onFrame: frame => {
         if (frame.type === "typing") {
           handleTyping(frame);
+          return;
+        }
+        if (isWorkflowFrame(frame)) {
+          applyWorkflowFrame(queryClient, frame);
           return;
         }
         applyFrame(queryClient, frame, { activeChatId: activeRef.current });

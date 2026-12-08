@@ -1,6 +1,7 @@
 import { MarkerType, type Edge, type Node } from "@xyflow/react";
-import type { OperatorLink, PortDescription } from "@texera-v2/protocol";
+import type { Annotation, OperatorLink, PortDescription } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
+import type { PreviewItem } from "./preview-mapping";
 
 export const OPERATOR_NODE_TYPE = "operator";
 
@@ -22,6 +23,20 @@ export interface OperatorNodeData extends Record<string, unknown> {
   /** Comment threads on this operator (Figma-style pin). */
   pin?: CommentPin;
   onOpenPin?: () => void;
+  /** Preview overlay: an operator the proposal adds (drawn as a ghost, not editable). */
+  ghost?: boolean;
+  /** Preview overlay change for this operator (added, modified or removed by the proposal). */
+  preview?: PreviewItem;
+  /** Lock held by an agent proposal or turn; the operator cannot be deleted or re-linked. */
+  lock?: LockBadge;
+  /** Draft and active annotations on this operator. */
+  annotations?: Annotation[];
+  onOpenAnnotationMessage?: (annotation: Annotation) => void;
+  onResolveAnnotation?: (id: string) => void;
+}
+
+export interface LockBadge {
+  holderLabel: string;
 }
 
 export interface CommentPin {
@@ -107,4 +122,14 @@ export function canConnect(graph: WorkflowGraph, c: Connection): ConnectCheck {
     if (occupied) return { ok: false, reason: "This input port accepts only one link." };
   }
   return { ok: true };
+}
+
+/** Live (draft or active) annotations grouped by operator id. Resolved ones are hidden. */
+export function annotationsByOperator(list: Annotation[] | undefined): Record<string, Annotation[]> {
+  const out: Record<string, Annotation[]> = {};
+  for (const a of list ?? []) {
+    if (a.status === "resolved") continue;
+    (out[a.operatorId] ??= []).push(a);
+  }
+  return out;
 }

@@ -1,0 +1,66 @@
+import {
+  DEFAULT_AUTONOMY,
+  type Annotation,
+  type Lock,
+  type Proposal,
+  type WorkflowAgentState,
+} from "@texera-v2/protocol";
+
+export function makeProposal(overrides: Partial<Proposal> & { id: string }): Proposal {
+  return {
+    wid: 7,
+    chatId: "c1",
+    messageId: null,
+    turnId: "t1",
+    agent: { handle: "texera", name: "Texera" },
+    requestedBy: { uid: 2, name: "bob" },
+    title: "Add column",
+    commands: [],
+    baseRevisions: {},
+    status: "pending",
+    mode: "propose",
+    conflicts: [],
+    decidedBy: null,
+    decidedAt: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    number: 1,
+    ...overrides,
+  };
+}
+
+export function makeLock(overrides: Partial<Lock> & { operatorId: string }): Lock {
+  return {
+    wid: 7,
+    holder: { kind: "turn", id: "t1", agentName: "Texera" },
+    acquiredAt: "2026-01-01T00:00:00.000Z",
+    expiresAt: "2026-01-01T00:30:00.000Z",
+    ...overrides,
+  };
+}
+
+export function makeAnnotation(overrides: Partial<Annotation> & { id: string }): Annotation {
+  return {
+    wid: 7,
+    operatorId: "op1",
+    kind: "note",
+    text: "a note",
+    author: { kind: "user", uid: 2, name: "bob" },
+    proposalId: null,
+    chatId: null,
+    messageId: null,
+    status: "active",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+export function makeState(overrides: Partial<WorkflowAgentState> = {}): WorkflowAgentState {
+  return {
+    proposals: [],
+    locks: [],
+    annotations: [],
+    settings: DEFAULT_AUTONOMY,
+    canWrite: true,
+    ...overrides,
+  };
+}

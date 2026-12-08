@@ -35,12 +35,23 @@ export interface CollabDeps {
   changeDebounceMs?: number;
   /** Waits between persist attempts; the length sets the retry count. Default [250, 500, 1000]. */
   persistRetryDelaysMs?: number[];
+  /** Called after a batch of user edits was recorded in the ledger. Errors are logged, never thrown. */
+  onUserChanges?: (wid: number, user: SessionUser, before: WorkflowContent, after: WorkflowContent) => unknown;
 }
 
-/** Per-connection context set by onAuthenticate. */
+/** Who an agent write is made for: the label names the ledger author ("Texera (proposal #4)"). */
+export interface AgentContext {
+  handle: string;
+  name: string;
+  label: string;
+}
+
+/** Per-connection context set by onAuthenticate (or by a server-side direct connection). */
 export interface CollabContext {
   user: SessionUser;
   token: string;
+  /** Set only on server-side writes (WorkflowWriter); such edits are recorded as agent changes. */
+  agent?: AgentContext;
 }
 
 export interface RoomMeta {
@@ -92,6 +103,11 @@ export interface CollabServer {
   state: CollabState;
   /** Writes pending attributed edits of a room to the ledger now. */
   flushLedger: (documentName: string) => Promise<void>;
+  /**
+   * Makes a room loadable for a server-side direct connection, the same way onAuthenticate does: fetches
+   * the workflow with `token` (Texera decides access) and records the writer. Returns readonly = Texera's view.
+   */
+  authorize: (documentName: string, user: SessionUser, token: string) => Promise<{ readonly: boolean }>;
 }
 
 const SEED_ORIGIN = { source: "local", skipStoreHooks: true } as const;
@@ -136,9 +152,20 @@ export function createCollabServer(deps: CollabDeps): CollabServer {
     }
     const before = room.lastContent;
     room.lastContent = current;
+    const wid = room.meta.wid;
     await enqueueLedgerWrite(room, async () => {
-      await ledger.record(room.meta.wid, { kind: "user", uid: user.uid, name: user.name }, before, current);
+      await ledger.record(wid, { kind: "user", uid: user.uid, name: user.name }, before, current);
+      notifyUserChanges(wid, user, before, current);
     });
+  }
+
+  /** Fire-and-forget: the hook may do its own writes, so it must not hold the ledger chain or the collab path. */
+  function notifyUserChanges(wid: number, user: SessionUser, before: WorkflowContent, after: WorkflowContent) {
+    const hook = deps.onUserChanges;
+    if (!hook) return;
+    void Promise.resolve()
+      .then(() => hook(wid, user, before, after))
+      .catch(err => logger.error({ err, wid }, "onUserChanges failed"));
   }
 
   /** Replaces a room's doc content (used when a writer joins a room seeded from a read-only copy). */
@@ -168,34 +195,40 @@ export function createCollabServer(deps: CollabDeps): CollabServer {
     }
   }
 
+  /** Shared by onAuthenticate and authorize: fetches the workflow with the caller's token and caches its meta. */
+  async function admit(documentName: string, user: SessionUser, token: string): Promise<{ readonly: boolean }> {
+    const wid = parseCollabRoomName(documentName);
+    if (wid === null) throw new Error(`not a workflow room: ${documentName}`);
+    // Throws a TexeraError on 401/403/404, which rejects the connection.
+    const wf = await texera.getWorkflow(wid, token);
+    const fresh: RoomMeta = {
+      wid,
+      name: wf.name,
+      description: wf.description,
+      content: wf.content,
+      fromReadOnly: wf.readonly,
+    };
+    const existing = state.meta.get(documentName);
+    if (!existing) {
+      state.meta.set(documentName, fresh);
+    } else if (existing.fromReadOnly && !wf.readonly) {
+      // First writer for a room that only read-only users had opened: their copy may be Texera's
+      // pinned public version, so switch to the writer's (live) content. Read-only users cannot
+      // have changed the doc, so replacing it loses nothing.
+      state.meta.set(documentName, fresh);
+      const room = state.rooms.get(documentName);
+      if (room) reseedRoom(room, fresh);
+    }
+    if (!wf.readonly) state.latestAuth.set(documentName, { user, token });
+    return { readonly: wf.readonly };
+  }
+
   const hooks: CollabServer["hooks"] = {
     async onAuthenticate(data) {
       const user = await verifyToken(data.token, jwtSecret);
       if (!user) throw new Error("unauthorized: invalid Texera login token");
-      const wid = parseCollabRoomName(data.documentName);
-      if (wid === null) throw new Error(`not a workflow room: ${data.documentName}`);
-      // Throws a TexeraError on 401/403/404, which rejects the connection.
-      const wf = await texera.getWorkflow(wid, data.token);
-      if (wf.readonly) data.connectionConfig.readOnly = true;
-      const fresh: RoomMeta = {
-        wid,
-        name: wf.name,
-        description: wf.description,
-        content: wf.content,
-        fromReadOnly: wf.readonly,
-      };
-      const existing = state.meta.get(data.documentName);
-      if (!existing) {
-        state.meta.set(data.documentName, fresh);
-      } else if (existing.fromReadOnly && !wf.readonly) {
-        // First writer for a room that only read-only users had opened: their copy may be Texera's
-        // pinned public version, so switch to the writer's (live) content. Read-only users cannot
-        // have changed the doc, so replacing it loses nothing.
-        state.meta.set(data.documentName, fresh);
-        const room = state.rooms.get(data.documentName);
-        if (room) reseedRoom(room, fresh);
-      }
-      if (!wf.readonly) state.latestAuth.set(data.documentName, { user, token: data.token });
+      const { readonly } = await admit(data.documentName, user, data.token);
+      if (readonly) data.connectionConfig.readOnly = true;
       return { user, token: data.token };
     },
 
@@ -246,6 +279,19 @@ export function createCollabServer(deps: CollabDeps): CollabServer {
         current = yDocToWorkflow(data.document);
       } catch (err) {
         logger.warn({ err, wid: room.meta.wid }, "workflow doc is not readable; skipping ledger for this change");
+        return;
+      }
+      // Server-side agent write (WorkflowWriter): recorded at once, attributed to the agent.
+      const agent = (origin as { context?: CollabContext } | null | undefined)?.context?.agent;
+      if (agent && isTransactionOrigin(origin) && origin.source === "local") {
+        if (room.pendingUser) void flushLedger(data.documentName, room.latestContent);
+        const before = room.latestContent;
+        room.lastContent = current;
+        room.latestContent = current;
+        const wid = room.meta.wid;
+        void enqueueLedgerWrite(room, async () => {
+          await ledger.record(wid, { kind: "agent", name: agent.label }, before, current);
+        });
         return;
       }
       if (!isTransactionOrigin(origin) || origin.source !== "connection" || !ctx?.user) {
@@ -348,5 +394,5 @@ export function createCollabServer(deps: CollabDeps): CollabServer {
     afterUnloadDocument: hooks.afterUnloadDocument,
   });
 
-  return { hocuspocus, hooks, state, flushLedger };
+  return { hocuspocus, hooks, state, flushLedger, authorize: (name, user, token) => admit(name, user, token) };
 }

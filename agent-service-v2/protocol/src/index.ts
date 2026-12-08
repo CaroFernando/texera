@@ -6,3 +6,5 @@ export * from "./collab";
 export * from "./yjs";
 export * from "./operator-factory";
 export * from "./chat";
+export * from "./commands";
+export * from "./proposals";

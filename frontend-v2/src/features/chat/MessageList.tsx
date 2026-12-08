@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, type UIEvent } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, type ReactNode, type UIEvent } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -17,6 +17,7 @@ export interface MessageListProps extends OperatorHandlers {
   onEdit?: (messageId: string, parts: Part[]) => void;
   onDelete?: (messageId: string) => void;
   onStopAgent?: (turnId: string) => void;
+  renderProposal?: (proposalId: string) => ReactNode;
   onLoadOlder?: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
@@ -44,6 +45,7 @@ export function MessageList({
   onEdit,
   onDelete,
   onStopAgent,
+  renderProposal,
   onLoadOlder,
   hasOlder = false,
   loadingOlder = false,
@@ -106,6 +108,7 @@ export function MessageList({
             onEdit={onEdit ? parts => onEdit(message.id, parts) : undefined}
             onDelete={onDelete ? () => onDelete(message.id) : undefined}
             onStopAgent={onStopAgent}
+            renderProposal={renderProposal}
           />
         </Fragment>
       ))}

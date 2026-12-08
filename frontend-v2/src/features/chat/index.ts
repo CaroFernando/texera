@@ -7,6 +7,8 @@ export { DaySeparator, MessageList } from "./MessageList";
 export { OperatorChip, Parts } from "./Parts";
 export { ThreadView } from "./ThreadView";
 export { AgentSteps } from "./AgentSteps";
+export { ProposalCard } from "./ProposalCard";
+export { describeCommand, describeCommands, relativeTime, commandOperatorIds } from "./proposal-format";
 export { AgentText } from "./AgentText";
 export { SuggestedPrompts } from "./SuggestedPrompts";
 export { suggestedPrompts } from "./prompts";

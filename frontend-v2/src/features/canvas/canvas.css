@@ -54,3 +54,25 @@
 .react-flow__controls-button:hover {
   background: var(--color-paper);
 }
+
+/* Proposal preview overlay (preview-mapping.ts). Dashes move on added links; removed links are red. */
+.tx-preview-edge-added {
+  stroke: var(--color-agent);
+  animation: tx-preview-dash 1s linear infinite;
+}
+
+.tx-preview-edge-removed {
+  stroke: var(--color-err);
+}
+
+@keyframes tx-preview-dash {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-preview-edge-added {
+    animation: none;
+  }
+}
