@@ -1882,4 +1882,21 @@ describe("withActionNotes", () => {
     expect(withActionNotes({ authorKind: "agent", parts, agentMeta: { ...agentMeta, followUpIds: [] } })).toBe(parts);
     expect(withActionNotes({ authorKind: "user", parts, agentMeta: null })).toBe(parts);
   });
+
+  it("marks replies that requested a run or created a proposal", () => {
+    const parts = [{ type: "text" as const, text: "I've asked to run the workflow." }];
+    const run = withActionNotes({
+      authorKind: "agent",
+      parts,
+      agentMeta: { turnId: "t", status: "done", steps: [], runId: "r1", proposalId: "p1" },
+    });
+    expect(run[1]).toMatchObject({
+      type: "text",
+      text: expect.stringMatching(/runWorkflow requested a run; a proposal was created/),
+    });
+    // A reply that only claims a run (no runId) gets no note: the model must not treat it as done.
+    expect(withActionNotes({ authorKind: "agent", parts, agentMeta: { turnId: "t", status: "done", steps: [] } })).toBe(
+      parts,
+    );
+  });
 });

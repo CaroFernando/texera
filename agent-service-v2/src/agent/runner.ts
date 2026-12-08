@@ -323,15 +323,15 @@ function memo<T>(fn: () => Promise<T>): () => Promise<T> {
  * follow-up says so; otherwise the model learns from its own past replies to promise check-backs without the tool.
  */
 export function withActionNotes(row: Pick<MessageRow, "authorKind" | "parts" | "agentMeta">): Part[] {
-  const count = row.authorKind === "agent" ? (row.agentMeta?.followUpIds?.length ?? 0) : 0;
-  if (count === 0) return row.parts;
-  return [
-    ...row.parts,
-    {
-      type: "text",
-      text: `\n[Done with a tool: scheduleFollowUp was called ${count === 1 ? "once" : `${count} times`} for this reply.]`,
-    },
-  ];
+  const meta = row.authorKind === "agent" ? row.agentMeta : null;
+  if (!meta) return row.parts;
+  const done: string[] = [];
+  if (meta.runId) done.push("runWorkflow requested a run");
+  if (meta.proposalId) done.push("a proposal was created from your edits");
+  const followUps = meta.followUpIds?.length ?? 0;
+  if (followUps > 0) done.push(`scheduleFollowUp was called ${followUps === 1 ? "once" : `${followUps} times`}`);
+  if (done.length === 0) return row.parts;
+  return [...row.parts, { type: "text", text: `\n[Done with tools for this reply: ${done.join("; ")}.]` }];
 }
 
 export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
