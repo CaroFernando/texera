@@ -1,10 +1,11 @@
 import { useState, type CSSProperties } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { AlertTriangle, Box, Info, Lock, MessageSquareText } from "lucide-react";
+import { AlertCircle, AlertTriangle, Box, Info, Lock, MessageSquareText, Play } from "lucide-react";
 import type { Annotation } from "@texera-v2/protocol";
 import { cn } from "@/components/ui/cn";
 import type { OperatorFlowNode } from "./flow-mapping";
 import type { PreviewItem, PreviewKind } from "./preview-mapping";
+import type { RunBadge, RunTone } from "./run-stats";
 
 /** Operator icon from /operator_images; falls back to a generic glyph when the PNG is missing. */
 function OperatorIcon({ operatorType, size }: { operatorType: string; size: number }) {
@@ -66,6 +67,29 @@ function PreviewTooltip({ preview }: { preview: PreviewItem }) {
             </li>
           ))}
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const RUN_BORDER: Record<RunTone, string> = {
+  running: "border-agent animate-pulse",
+  completed: "border-ok",
+  error: "border-err",
+  paused: "border-warn",
+  idle: "border-line-strong",
+};
+
+/** Hover card for the run chip: state, row counts and where the run came from. */
+function RunTooltip({ run }: { run: RunBadge }) {
+  return (
+    <div
+      role="tooltip"
+      className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden -translate-x-1/2 flex-col gap-1 rounded-md border border-line bg-raised p-2 text-[11px] whitespace-nowrap text-ink shadow-lg group-hover:flex"
+    >
+      <span>{run.state}</span>
+      {run.source === "agent" ? (
+        <span className="w-fit rounded bg-agent-soft px-1 text-[10px] font-semibold text-agent">Agent run</span>
       ) : null}
     </div>
   );
@@ -204,6 +228,9 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
         : "border-line-strong";
   const lockTitle = data.lock ? `Texera is editing this (${data.lock.holderLabel})` : undefined;
   const annotations = !ghost && data.annotations && data.annotations.length > 0 ? data.annotations : null;
+  const run = data.run;
+  // Run tone colors the border unless a proposal preview already styles it.
+  const runBorder = run && !previewKind ? RUN_BORDER[run.tone] : undefined;
 
   return (
     <div
@@ -230,7 +257,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
       <div
         className={cn(
           "grid h-[60px] w-[60px] place-items-center rounded-[var(--op-radius)] border-2 transition-[background-color,box-shadow]",
-          borderClass,
+          runBorder ?? borderClass,
           selected ? "bg-agent-soft" : "bg-surface hover:bg-paper",
         )}
         style={{ boxShadow: outline }}
@@ -310,6 +337,47 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
       ) : null}
 
       {preview ? <PreviewTooltip preview={preview} /> : null}
+
+      {run ? (
+        <div className="group absolute top-[86px] left-1/2 -translate-x-1/2 rounded bg-surface/90 px-1.5 font-mono text-[10px] whitespace-nowrap text-ink-2">
+          {run.chip}
+          {run.source === "agent" ? (
+            <span className="ml-1 text-agent" aria-hidden="true">
+              ●
+            </span>
+          ) : null}
+          <RunTooltip run={run} />
+        </div>
+      ) : null}
+
+      {run?.error ? (
+        <span
+          role="img"
+          aria-label={`Error: ${run.error}`}
+          className="group absolute -bottom-1 -left-2 z-10 grid size-5 place-items-center rounded-full border border-err bg-surface text-err shadow-sm"
+        >
+          <AlertCircle size={12} aria-hidden="true" />
+          <span className="pointer-events-none absolute bottom-full left-0 z-20 mb-1 hidden w-[220px] rounded-md border border-line bg-raised p-2 text-left text-[11px] break-words whitespace-pre-wrap text-err shadow-lg group-hover:block">
+            {run.error}
+          </span>
+        </span>
+      ) : null}
+
+      {data.onRunToOperator ? (
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            data.onRunToOperator?.();
+          }}
+          disabled={data.runInFlight}
+          aria-label={`Run up to ${data.displayName}`}
+          title="Run up to here"
+          className="nodrag absolute -top-9 left-1/2 z-10 grid size-6 -translate-x-1/2 cursor-pointer place-items-center rounded-full border border-line-strong bg-surface text-agent opacity-0 shadow-sm transition group-hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-0"
+        >
+          <Play size={11} aria-hidden="true" />
+        </button>
+      ) : null}
 
       <div className="pointer-events-none absolute top-[66px] left-1/2 flex -translate-x-1/2 flex-col items-center">
         <div className="max-w-[140px] truncate text-[13px] whitespace-nowrap text-ink">{data.displayName}</div>

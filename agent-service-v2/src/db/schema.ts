@@ -317,3 +317,45 @@ export const workflowAgentSettings = v2Schema.table("workflow_agent_settings", {
   updatedByUid: integer("updated_by_uid"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/* ------------------------------------------------------------ agent runs (M2/M6) ------------------------------------------------------------ */
+
+export const agentRun = v2Schema.table(
+  "agent_run",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    wid: integer("wid").notNull(),
+    number: integer("number").notNull(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id"),
+    /** Thread the follow-up report goes to (the reply's thread root, or the reply itself). */
+    threadRootId: uuid("thread_root_id"),
+    turnId: uuid("turn_id").notNull(),
+    agentHandle: text("agent_handle").notNull(),
+    agentName: text("agent_name").notNull(),
+    requestedByUid: integer("requested_by_uid").notNull(),
+    requestedByName: text("requested_by_name").notNull(),
+    reason: text("reason").notNull(),
+    cuid: integer("cuid").notNull(),
+    targetOperatorIds: jsonb("target_operator_ids").notNull().default([]),
+    /** Logical plan sent to the engine (built when the run was requested). */
+    logicalPlan: jsonb("logical_plan").notNull(),
+    status: text("status").notNull(),
+    /** Per-operator summary (RunOperatorSummary) once ended. */
+    operators: jsonb("operators").notNull().default({}),
+    /** Truncated result rows per operator, from the sync endpoint (for the results panel and the report). */
+    results: jsonb("results"),
+    errors: jsonb("errors").notNull().default([]),
+    decidedByUid: integer("decided_by_uid"),
+    decidedByName: text("decided_by_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  table => [
+    index("agent_run_wid_idx").on(table.wid, table.createdAt),
+    uniqueIndex("agent_run_wid_number_uq").on(table.wid, table.number),
+  ],
+);

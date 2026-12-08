@@ -36,6 +36,11 @@ export const EnvSchema = z.object({
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(50).default(12),
   /** Rough budget for conversation + workflow context, in characters (~4 chars per token). */
   AGENT_CONTEXT_CHARS: z.coerce.number().int().min(4000).default(120000),
+  /** Computing-unit master (sync run endpoint /api/execution/:wid/:cuid/run). "{cuid}" is replaced per unit if present. */
+  EXECUTION_ENDPOINT: z.string().default("http://localhost:8085"),
+  /** Computing-unit managing service (GET /api/computing-unit lists the user's units). */
+  COMPUTING_UNIT_MANAGING_ENDPOINT: z.string().url().default("http://localhost:8888"),
+  AGENT_RUN_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(3600).default(300),
   RUN_MIGRATIONS: z
     .enum(["true", "false"])
     .default("true")

@@ -106,14 +106,14 @@ function parseBody<T>(schema: z.ZodType<T>, data: unknown, path: string): T {
   return parsed.data;
 }
 
-async function call<T>(path: string, method: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
+export async function call<T>(path: string, method: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
   const { res, data } = await send(path, method, body);
   if (!res.ok) throw new ApiError(res.status, errorMessage(res, data), errorCode(data));
   return parseBody(schema, data, path);
 }
 
 /** Like `call`, but a 409 whose body matches `conflict` becomes an AgentConflictError with that body. */
-async function callWithConflict<T, C>(
+export async function callWithConflict<T, C>(
   path: string,
   method: string,
   schema: z.ZodType<T>,

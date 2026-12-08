@@ -206,3 +206,57 @@ describe("annotationsByOperator", () => {
     expect(annotationsByOperator(undefined)).toEqual({});
   });
 });
+
+describe("OperatorNode run stats", () => {
+  const run = {
+    tone: "completed" as const,
+    chip: "1,204 → 87 rows",
+    state: "COMPLETED",
+    error: null,
+    source: "you" as const,
+  };
+
+  it("shows the row chip under the label", () => {
+    renderNode({ ...data, run });
+    expect(screen.getByText("1,204 → 87 rows")).toBeInTheDocument();
+  });
+
+  it("colors the border by state", () => {
+    const { container } = renderNode({ ...data, run: { ...run, tone: "error", error: null } });
+    expect(container.querySelector(".border-err")).not.toBeNull();
+  });
+
+  it("shows an error badge whose tooltip holds the error text", () => {
+    renderNode({ ...data, run: { ...run, tone: "error", state: "FAILED", error: "divide by zero" } });
+    expect(screen.getByLabelText("Error: divide by zero")).toBeInTheDocument();
+    expect(screen.getByText("divide by zero")).toBeInTheDocument();
+  });
+
+  it("tags agent runs in the chip tooltip", () => {
+    renderNode({ ...data, run: { ...run, source: "agent" } });
+    expect(screen.getByText("Agent run")).toBeInTheDocument();
+  });
+
+  it("omits the agent tag for human runs", () => {
+    renderNode({ ...data, run });
+    expect(screen.queryByText("Agent run")).toBeNull();
+  });
+
+  it("calls onRunToOperator from the run-up-to-here button", async () => {
+    const user = userEvent.setup();
+    const onRun = vi.fn();
+    renderNode({ ...data, onRunToOperator: onRun });
+    await user.click(screen.getByLabelText("Run up to Find tweets"));
+    expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no run-up-to-here button without a handler", () => {
+    renderNode(data);
+    expect(screen.queryByLabelText(/Run up to/)).toBeNull();
+  });
+
+  it("disables run-up-to-here while a run is in flight", () => {
+    renderNode({ ...data, onRunToOperator: () => {}, runInFlight: true });
+    expect(screen.getByLabelText("Run up to Find tweets")).toBeDisabled();
+  });
+});

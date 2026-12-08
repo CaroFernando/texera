@@ -1,5 +1,5 @@
 import { makeMessage } from "@/features/chat-data/test-fixtures";
-import { makeAnnotation, makeLock, makeProposal, makeState } from "@/features/workflow-state/test-fixtures";
+import { makeAnnotation, makeLock, makeProposal, makeRun, makeState } from "@/features/workflow-state/test-fixtures";
 import type { ServerFrame } from "@texera-v2/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEventSocket, eventsUrl, type EventSocketLike, type EventStatus } from "./events";
@@ -303,6 +303,29 @@ describe("workflow frames", () => {
     const { frames } = setup();
     latest().open();
     latest().receive(JSON.stringify({ type: "proposal.created", topic: "workflow:7", proposal: { id: "p1" } }));
+    expect(frames).toEqual([]);
+  });
+});
+
+describe("run frames", () => {
+  beforeEach(() => {
+    FakeSocket.instances = [];
+  });
+
+  it("parses run.created and run.updated frames", () => {
+    const { frames } = setup();
+    latest().open();
+    const run = makeRun({ id: "r1" });
+    latest().receive(JSON.stringify({ type: "run.created", topic: "workflow:7", run }));
+    latest().receive(JSON.stringify({ type: "run.updated", topic: "workflow:7", run: { ...run, status: "running" } }));
+    expect(frames.map(f => f.type)).toEqual(["run.created", "run.updated"]);
+    expect(frames[1]).toMatchObject({ run: { id: "r1", status: "running" } });
+  });
+
+  it("drops a run frame that does not match the protocol", () => {
+    const { frames } = setup();
+    latest().open();
+    latest().receive(JSON.stringify({ type: "run.updated", topic: "workflow:7", run: { id: "r1" } }));
     expect(frames).toEqual([]);
   });
 });

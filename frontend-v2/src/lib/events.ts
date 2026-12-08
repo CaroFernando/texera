@@ -1,4 +1,5 @@
 import {
+  AgentRunSchema,
   AnnotationSchema,
   AutonomySettingsSchema,
   ChatSchema,
@@ -109,6 +110,12 @@ const SettingsUpdatedSchema = z.object({
   settings: AutonomySettingsSchema,
 });
 
+const RunFrameSchema = z.object({
+  type: z.enum(["run.created", "run.updated"]),
+  topic: z.string(),
+  run: AgentRunSchema,
+});
+
 const ServerFrameSchema = z.union([
   SubscribedSchema,
   MessageFrameSchema,
@@ -123,6 +130,7 @@ const ServerFrameSchema = z.union([
   LockReleasedSchema,
   AnnotationFrameSchema,
   SettingsUpdatedSchema,
+  RunFrameSchema,
 ]);
 
 /** Validates a decoded server frame. Returns null for anything that does not match the protocol. */

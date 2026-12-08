@@ -19,6 +19,7 @@ export interface ThreadViewProps extends OperatorHandlers {
   onDelete?: (messageId: string) => void;
   onStopAgent?: (turnId: string) => void;
   renderProposal?: (proposalId: string) => ReactNode;
+  renderRun?: (runId: string) => ReactNode;
   onBack: () => void;
   composer: ReactNode;
   typingNames: string[];
@@ -38,6 +39,7 @@ export function ThreadView({
   onDelete,
   onStopAgent,
   renderProposal,
+  renderRun,
   onBack,
   composer,
   typingNames,
@@ -78,6 +80,7 @@ export function ThreadView({
           onDelete={onDelete ? () => onDelete(root.id) : undefined}
           onStopAgent={onStopAgent}
           renderProposal={renderProposal}
+          renderRun={renderRun}
         />
         <div className="flex items-center gap-3 px-4 py-2 text-[11px] font-medium text-ink-3" role="separator">
           <span className="h-px flex-1 bg-line" />
@@ -97,6 +100,7 @@ export function ThreadView({
               onDelete={onDelete ? () => onDelete(message.id) : undefined}
               onStopAgent={onStopAgent}
               renderProposal={renderProposal}
+              renderRun={renderRun}
             />
           </div>
         ))}

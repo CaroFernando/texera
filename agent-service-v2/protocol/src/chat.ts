@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import type { WorkflowFrame } from "./proposals";
+import type { RunFrame } from "./execution";
 
 export const MAX_TEXT_LENGTH = 8000;
 export const MAX_PARTS = 200;
@@ -69,6 +70,8 @@ export const AgentMetaSchema = z.object({
   error: z.string().optional(),
   /** Set when the turn produced a proposal (M5): the reply shows its card. */
   proposalId: z.string().optional(),
+  /** Set when the turn asked for or started a workflow run (M2/M6): the reply shows its run card. */
+  runId: z.string().optional(),
 });
 export type AgentMeta = z.infer<typeof AgentMetaSchema>;
 
@@ -88,7 +91,7 @@ export const MessageSchema = z.object({
   lastReplyAt: z.string().nullable(),
   replyAuthors: z.array(z.object({ uid: z.number().int().nullable(), name: z.string() })),
   reactions: z.array(ReactionSchema),
-  context: z.object({ selection: z.array(z.string()).optional() }).nullable(),
+  context: z.object({ selection: z.array(z.string()).optional(), cuid: z.number().int().optional() }).nullable(),
   clientMessageId: z.string().nullable(),
   createdAt: z.string(),
   editedAt: z.string().nullable(),
@@ -138,7 +141,11 @@ export const PostMessageRequestSchema = z
       .optional(),
     alsoToChannel: z.boolean().optional(),
     context: z
-      .object({ selection: z.array(z.string().max(200)).max(200).optional() })
+      .object({
+        selection: z.array(z.string().max(200)).max(200).optional(),
+        /** The computing unit the sender has selected (agent runs use it). */
+        cuid: z.number().int().positive().optional(),
+      })
       .nullable()
       .optional(),
   })
@@ -213,4 +220,5 @@ export type ServerFrame =
   | { type: "pong" }
   | { type: "error"; message: string }
   /** Proposals, locks, annotations, settings (M5), on workflow:<wid>. */
-  | WorkflowFrame;
+  | WorkflowFrame
+  | RunFrame;

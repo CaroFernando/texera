@@ -39,6 +39,7 @@ import {
   type RemoteSelection,
 } from "./flow-mapping";
 import { buildPreview, graphToContent, toPreviewEdge, type PreviewPlan } from "./preview-mapping";
+import { runEdgeProps, toRunBadge, type RunStats } from "./run-stats";
 import { deleteSelection, linkLockedBy } from "./graph-edits";
 import { useUndo } from "./use-undo";
 import { useWorkflowGraph } from "./use-workflow-graph";
@@ -105,6 +106,12 @@ export interface WorkflowCanvasProps {
   onOpenAnnotationMessage?: (annotation: Annotation) => void;
   /** Resolve button on an annotation. */
   onResolveAnnotation?: (id: string) => void;
+  /** Run statistics per operator id (human run, or the last agent run). */
+  runStats?: RunStats | null;
+  /** A run is in progress: link labels and edges animate, "Run up to here" is disabled. */
+  runInFlight?: boolean;
+  /** "Run up to here" from an operator's node toolbar. */
+  onRunToOperator?: (operatorId: string) => void;
 }
 
 interface DragMove {
@@ -138,6 +145,9 @@ function CanvasInner({
   annotations,
   onOpenAnnotationMessage,
   onResolveAnnotation,
+  runStats = null,
+  runInFlight = false,
+  onRunToOperator,
 }: WorkflowCanvasProps) {
   const graph = useWorkflowGraph(doc);
   const lockedIds = useMemo(() => new Set(Object.keys(locks)), [locks]);
@@ -180,6 +190,9 @@ function CanvasInner({
         onOpenAnnotationMessage,
         onResolveAnnotation,
         preview: plan?.operators[n.id],
+        run: runStats?.[n.id] ? toRunBadge(runStats[n.id]) : undefined,
+        runInFlight,
+        onRunToOperator: onRunToOperator ? () => onRunToOperator(n.id) : undefined,
       },
       position: dragPositions[n.id] ?? n.position,
       measured: measured[n.id],
@@ -217,19 +230,27 @@ function CanvasInner({
     onOpenAnnotationMessage,
     onResolveAnnotation,
     plan,
+    runStats,
+    runInFlight,
+    onRunToOperator,
   ]);
 
   const edges = useMemo<Edge[]>(() => {
     const live = toFlowEdges(graph)
       .filter(e => !plan?.links[e.id])
-      .map(e => ({ ...e, selected: selectedEdges.includes(e.id) }));
+      .map(e => ({
+        ...e,
+        selected: selectedEdges.includes(e.id),
+        // Link label and dashes: see runEdgeProps.
+        ...runEdgeProps(runStats?.[e.source], runInFlight),
+      }));
     if (!plan) return live;
     const removed = graph.links
       .filter(l => plan.links[l.linkID]?.kind === "removed")
       .map(l => toPreviewEdge(l, plan.links[l.linkID]));
     const added = plan.ghostLinks.map(l => toPreviewEdge(l, plan.links[l.linkID]));
     return [...live, ...removed, ...added];
-  }, [graph, selectedEdges, plan]);
+  }, [graph, selectedEdges, plan, runStats, runInFlight]);
 
   const onNodesChange = useCallback<OnNodesChange<OperatorFlowNode>>((changes: NodeChangeset<OperatorFlowNode>) => {
     const list = changes.toArray();

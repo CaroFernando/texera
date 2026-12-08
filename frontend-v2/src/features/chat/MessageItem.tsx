@@ -27,6 +27,8 @@ export interface MessageItemProps extends OperatorHandlers {
   onStopAgent?: (turnId: string) => void;
   /** Agent replies that produced a proposal: renders its card below the text. */
   renderProposal?: (proposalId: string) => ReactNode;
+  /** Agent replies that asked for or started a workflow run: renders its card below the text. */
+  renderRun?: (runId: string) => ReactNode;
   /** Show "commented on <operator>" for anchored comment threads. Default true. */
   showAnchor?: boolean;
   /** Show the "N replies" row for thread roots. Default true. */
@@ -46,6 +48,7 @@ export function MessageItem({
   onDelete,
   onStopAgent,
   renderProposal,
+  renderRun,
   showAnchor = true,
   showThreadSummary = true,
 }: MessageItemProps) {
@@ -179,6 +182,7 @@ export function MessageItem({
               </p>
             )}
             {agentMeta.status === "cancelled" && <p className="text-[12.5px] text-ink-3 italic">Stopped.</p>}
+            {agentMeta.runId && renderRun?.(agentMeta.runId)}
             {agentMeta.proposalId && renderProposal?.(agentMeta.proposalId)}
           </div>
         ) : (

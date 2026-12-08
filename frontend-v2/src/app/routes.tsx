@@ -20,6 +20,7 @@
 import { createBrowserRouter, Navigate, type RouteObject } from "react-router";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { NotFoundPage } from "@/features/NotFoundPage";
+import { DatasetsPage } from "@/features/datasets/DatasetsPage";
 import { WorkflowsPage } from "@/features/workflows/WorkflowsPage";
 import { WorkspacePage } from "@/features/workflows/WorkspacePage";
 import { GuestOnly, RequireAuth } from "./guards";
@@ -40,6 +41,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <Navigate to={DEFAULT_PATH} replace /> },
       { path: "workflows", element: <WorkflowsPage /> },
       { path: "workflows/:wid", element: <WorkspacePage /> },
+      { path: "datasets", element: <DatasetsPage /> },
     ],
   },
   { path: "*", element: <NotFoundPage /> },

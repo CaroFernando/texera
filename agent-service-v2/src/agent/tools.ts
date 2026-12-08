@@ -178,3 +178,15 @@ export function createToolkit(deps: ToolkitDeps): Toolkit {
 function idList(value: unknown): string[] {
   return typeof value === "string" && value !== "" ? [value] : [];
 }
+
+/**
+ * One toolkit out of several (read, edit, run): each tool call is described by the toolkit that owns the tool.
+ */
+export function mergeToolkits(kits: Toolkit[]): Toolkit {
+  const owner = (name: string) => kits.find(k => name in k.tools) ?? kits[0];
+  return {
+    tools: Object.assign({}, ...kits.map(k => k.tools)) as ToolSet,
+    describeCall: (name, input) => owner(name).describeCall(name, input),
+    describeResult: (name, input, output) => owner(name).describeResult(name, input, output),
+  };
+}

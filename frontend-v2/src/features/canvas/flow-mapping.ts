@@ -2,6 +2,7 @@ import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { Annotation, OperatorLink, PortDescription } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
 import type { PreviewItem } from "./preview-mapping";
+import type { RunBadge } from "./run-stats";
 
 export const OPERATOR_NODE_TYPE = "operator";
 
@@ -33,6 +34,12 @@ export interface OperatorNodeData extends Record<string, unknown> {
   annotations?: Annotation[];
   onOpenAnnotationMessage?: (annotation: Annotation) => void;
   onResolveAnnotation?: (id: string) => void;
+  /** Run statistics of the last run (human or agent); undefined when the operator has none. */
+  run?: RunBadge;
+  /** "Run up to here" from the node toolbar. */
+  onRunToOperator?: () => void;
+  /** A run is in progress; disables "Run up to here". */
+  runInFlight?: boolean;
 }
 
 export interface LockBadge {

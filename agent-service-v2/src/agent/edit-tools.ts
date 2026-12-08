@@ -31,6 +31,8 @@ export interface EditToolDeps {
   settings: AutonomySettings;
   requesterCanWrite: boolean;
   port: ProposalPort;
+  /** Only these tools are offered (follow-up turns offer annotate only). */
+  only?: string[];
 }
 
 const rationale = z.string().min(1).max(300).describe("Plain words for teammates: why this change, in one sentence.");
@@ -411,8 +413,11 @@ export function createEditTools(deps: EditToolDeps): Toolkit {
     }),
   };
 
+  const offered: ToolSet = Object.fromEntries(
+    Object.entries(tools).filter(([name]) => !deps.only || deps.only.includes(name)),
+  );
   return {
-    tools,
+    tools: offered,
     describeCall(toolName) {
       return { label: `Working on ${toolName}` } as StepInfo;
     },

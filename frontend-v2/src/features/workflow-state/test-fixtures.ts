@@ -1,5 +1,6 @@
 import {
   DEFAULT_AUTONOMY,
+  type AgentRun,
   type Annotation,
   type Lock,
   type Proposal,
@@ -61,6 +62,29 @@ export function makeState(overrides: Partial<WorkflowAgentState> = {}): Workflow
     annotations: [],
     settings: DEFAULT_AUTONOMY,
     canWrite: true,
+    ...overrides,
+  };
+}
+
+export function makeRun(overrides: Partial<AgentRun> & { id: string }): AgentRun {
+  return {
+    wid: 7,
+    chatId: "c1",
+    messageId: null,
+    turnId: "t1",
+    number: 1,
+    agent: { handle: "texera", name: "Texera" },
+    requestedBy: { uid: 2, name: "bob" },
+    reason: "check the filter",
+    cuid: 1,
+    targetOperatorIds: [],
+    status: "completed",
+    operators: {},
+    errors: [],
+    decidedBy: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    startedAt: null,
+    endedAt: null,
     ...overrides,
   };
 }

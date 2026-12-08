@@ -156,3 +156,57 @@ export function fakeProposalPort(settings: Partial<AutonomySettings> = {}) {
   };
   return { port, locks, created, released };
 }
+
+export function fakeRun(
+  over: Partial<import("@texera-v2/protocol").AgentRun> = {},
+): import("@texera-v2/protocol").AgentRun {
+  return {
+    id: "run-1",
+    wid: 7,
+    chatId: "chat-1",
+    messageId: null,
+    turnId: "turn-1",
+    number: 7,
+    agent: { handle: "texera", name: "Texera" },
+    requestedBy: { uid: 1, name: "alice" },
+    reason: "check the filter",
+    cuid: 42,
+    targetOperatorIds: [],
+    status: "pending_approval",
+    operators: {},
+    errors: [],
+    decidedBy: null,
+    createdAt: "2026-12-01T00:00:00Z",
+    startedAt: null,
+    endedAt: null,
+    ...over,
+  } as import("@texera-v2/protocol").AgentRun;
+}
+
+/** In-memory RunPort: records requests and returns the configured outcome. */
+export function fakeRunPort(
+  outcome:
+    | import("../runs/port").RunRequestResult
+    | ((input: import("../runs/port").RunRequestInput) => import("../runs/port").RunRequestResult) = {
+    ok: true,
+    run: fakeRun(),
+  },
+) {
+  const requests: import("../runs/port").RunRequestInput[] = [];
+  let handler: import("../runs/port").RunEndedHandler | null = null;
+  const port: import("../runs/port").RunPort = {
+    async request(input) {
+      requests.push(input);
+      return typeof outcome === "function" ? outcome(input) : outcome;
+    },
+    onRunEnded(h) {
+      handler = h;
+    },
+  };
+  return {
+    port,
+    requests,
+    end: (run: import("@texera-v2/protocol").AgentRun, ctx: { threadRootId: string | null; token: string }) =>
+      handler?.(run, ctx),
+  };
+}

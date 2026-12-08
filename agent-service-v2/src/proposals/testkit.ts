@@ -146,6 +146,9 @@ export function harness(content?: WorkflowContent): Harness {
       if (chatFailure.on) throw new Error("chat down");
       systemMessages.push(text);
     },
+    async attachRun() {
+      // Runs are not exercised through the proposal harness.
+    },
     async attachProposal(messageId, proposalId) {
       if (chatFailure.on) throw new Error("chat down");
       attached.push({ messageId, proposalId });

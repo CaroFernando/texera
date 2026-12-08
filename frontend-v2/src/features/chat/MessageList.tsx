@@ -18,6 +18,7 @@ export interface MessageListProps extends OperatorHandlers {
   onDelete?: (messageId: string) => void;
   onStopAgent?: (turnId: string) => void;
   renderProposal?: (proposalId: string) => ReactNode;
+  renderRun?: (runId: string) => ReactNode;
   onLoadOlder?: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
@@ -46,6 +47,7 @@ export function MessageList({
   onDelete,
   onStopAgent,
   renderProposal,
+  renderRun,
   onLoadOlder,
   hasOlder = false,
   loadingOlder = false,
@@ -109,6 +111,7 @@ export function MessageList({
             onDelete={onDelete ? () => onDelete(message.id) : undefined}
             onStopAgent={onStopAgent}
             renderProposal={renderProposal}
+            renderRun={renderRun}
           />
         </Fragment>
       ))}

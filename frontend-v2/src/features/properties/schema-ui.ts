@@ -1,4 +1,5 @@
 import type { RJSFSchema, UiSchema } from "@rjsf/utils";
+import { DatasetFileWidget } from "../datasets/DatasetFilePicker";
 
 type Obj = Record<string, unknown>;
 
@@ -12,6 +13,8 @@ const DATA_KEYWORDS = new Set(["default", "const", "enum", "examples"]);
 const TEXTAREA_NAMES = new Set(["code", "query", "expression"]);
 /** Property names the form never shows. */
 const HIDDEN_NAMES = new Set(["dummyPropertyList"]);
+/** Property name of a file path that is picked from datasets. */
+const FILE_PATH_NAME = "fileName";
 
 function isObj(v: unknown): v is Obj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -74,6 +77,11 @@ export function buildUiSchema(jsonSchema: Obj, root: Obj = jsonSchema): UiSchema
     }
     if (!isObj(prop)) continue;
 
+    if (name === FILE_PATH_NAME && prop.type === "string") {
+      // The component itself, not a registry name: rjsf then needs no `widgets` prop on the Form.
+      ui[name] = { "ui:widget": DatasetFileWidget };
+      continue;
+    }
     const isText = prop.type === "string" && (TEXTAREA_NAMES.has(name) || prop.format === "textarea");
     if (isText) {
       ui[name] = { "ui:widget": "textarea" };

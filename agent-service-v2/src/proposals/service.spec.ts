@@ -561,3 +561,42 @@ describe("proposal service: review round 2", () => {
     expect(h.frames).toContainEqual(expect.objectContaining({ type: "lock.released", operatorId: "a" }));
   });
 });
+
+describe("proposal service: staleAllPending", () => {
+  it("marks every pending proposal stale with the reason, and returns how many", async () => {
+    const h = harness();
+    const p1 = await h.service.createFromDraft(draftOf(h, [setProps("a", { x: 1 })]));
+    const p2 = await h.service.createFromDraft(draftOf(h, [setProps("b", { y: 1 })]));
+    expect(await h.service.staleAllPending(WID, ANA, "restored an older version")).toBe(2);
+    expect((await h.repo.getProposal(p1.id))?.status).toBe("stale");
+    expect((await h.repo.getProposal(p2.id))?.status).toBe("stale");
+    expect(h.systemMessages.at(-1)).toContain("restored an older version (by Ana)");
+  });
+});
+
+describe("proposal service: runExclusive", () => {
+  it("an accept waits for exclusive work on the same workflow (restore races accept)", async () => {
+    const h = harness();
+    const p = await h.service.createFromDraft(draftOf(h, [setProps("a", { x: 1 })]));
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    const exclusive = h.service.runExclusive(WID, async () => {
+      await gate;
+      return "restored";
+    });
+    const accepted = h.service.accept(ANA, ANA_TOKEN, p.id);
+    await new Promise(r => setTimeout(r, 10));
+    expect(h.writer.calls).toHaveLength(0);
+    release();
+    expect(await exclusive).toBe("restored");
+    await accepted;
+    expect(h.writer.calls).toHaveLength(1);
+  });
+
+  it("the locked staleAllPending does not deadlock when called inside runExclusive", async () => {
+    const h = harness();
+    await h.service.createFromDraft(draftOf(h, [setProps("a", { x: 1 })]));
+    const count = await h.service.runExclusive(WID, locked => locked.staleAllPending(WID, ANA, "restored"));
+    expect(count).toBe(1);
+  });
+});

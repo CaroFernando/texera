@@ -8,6 +8,7 @@ export { OperatorChip, Parts } from "./Parts";
 export { ThreadView } from "./ThreadView";
 export { AgentSteps } from "./AgentSteps";
 export { ProposalCard } from "./ProposalCard";
+export { RunCard, type RunCardProps } from "./RunCard";
 export { describeCommand, describeCommands, relativeTime, commandOperatorIds } from "./proposal-format";
 export { AgentText } from "./AgentText";
 export { SuggestedPrompts } from "./SuggestedPrompts";

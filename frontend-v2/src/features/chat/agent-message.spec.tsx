@@ -212,4 +212,14 @@ describe("agent messages", () => {
     renderAgent(agentMessage({ status: "done" }), { renderProposal: () => <div data-testid="slot" /> });
     expect(screen.queryByTestId("slot")).toBeNull();
   });
+
+  it("renders the run slot under the agent text when the turn has a run", () => {
+    const message = agentMessage({ status: "done", runId: "run-1", proposalId: "p-1" });
+    renderAgent(message, {
+      renderRun: id => <div data-testid="run-slot">run {id}</div>,
+      renderProposal: id => <div data-testid="proposal-slot">proposal {id}</div>,
+    });
+    expect(screen.getByTestId("run-slot")).toHaveTextContent("run run-1");
+    expect(screen.getByTestId("proposal-slot")).toHaveTextContent("proposal p-1");
+  });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sampleMetadata } from "../test-fixtures";
+import { DatasetFileWidget } from "../datasets/DatasetFilePicker";
 import { buildUiSchema, cleanSchema } from "./schema-ui";
 import validator from "@rjsf/validator-ajv8";
 
@@ -41,7 +42,21 @@ describe("buildUiSchema", () => {
     expect(ui.code).toEqual({ "ui:widget": "textarea" });
     expect(ui.expression).toEqual({ "ui:widget": "textarea" });
     expect(ui.note).toEqual({ "ui:widget": "textarea" });
-    expect(ui.fileName).toBeUndefined();
+    expect(ui.fileName).toEqual({ "ui:widget": DatasetFileWidget });
+  });
+
+  it("maps a string fileName to the dataset file picker widget only", () => {
+    const ui = buildUiSchema({
+      type: "object",
+      properties: {
+        fileName: { type: "string" },
+        other: { type: "string" },
+        count: { type: "integer" },
+      },
+    });
+    expect(ui.fileName).toEqual({ "ui:widget": DatasetFileWidget });
+    expect(ui.other).toBeUndefined();
+    expect(ui.count).toBeUndefined();
   });
 
   it("applies the same rules to array items through $ref", () => {

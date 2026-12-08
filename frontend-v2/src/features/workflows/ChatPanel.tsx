@@ -56,6 +56,10 @@ export interface ChatPanelProps {
   sendTyping(chatId: string, threadRootId: string | null): void;
   /** Proposal card under agent replies that produced one (M5). */
   renderProposal?: (proposalId: string) => ReactNode;
+  /** Run card under agent replies that asked for or started a run. */
+  renderRun?: (runId: string) => ReactNode;
+  /** The sender's selected computing unit; sent with messages so agent runs use it. */
+  cuid?: number | null;
 }
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -81,6 +85,13 @@ export function ChatPanel(props: ChatPanelProps) {
   if (props.draftComment) return <DraftCommentView {...props} chatTitle={chat?.title ?? "general"} />;
   if (props.threadRootId) return <ThreadPane {...props} chatTitle={chat?.title ?? "general"} />;
   return <ChannelPane {...props} header={header} meUid={meUid} />;
+}
+
+/** Selection (channel composer only) and the selected computing unit, or nothing. */
+function messageContext(props: ChatPanelProps, withSelection = true) {
+  const selection = withSelection && props.selection.length ? props.selection.map(s => s.id) : undefined;
+  const cuid = props.cuid ?? undefined;
+  return selection || cuid ? { ...(selection ? { selection } : {}), ...(cuid ? { cuid } : {}) } : undefined;
 }
 
 function typingNames(typing: ChatPanelProps["typing"], chatId: string, threadRootId: string | null): string[] {
@@ -167,6 +178,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             onLoadOlder={() => void channel.fetchOlder()}
             hasOlder={channel.hasOlder}
             renderProposal={props.renderProposal}
+            renderRun={props.renderRun}
             {...actions}
           />
         )
@@ -184,7 +196,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
                     { type: "mention", target: { kind: "agent", handle: AGENTS[0].handle, name: AGENTS[0].name } },
                     { type: "text", text: ` ${text}` },
                   ],
-                  context: props.selection.length ? { selection: props.selection.map(sel => sel.id) } : undefined,
+                  context: messageContext(props),
                 })
                 .catch(() => undefined);
             }}
@@ -200,7 +212,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             onSend={parts =>
               send.mutateAsync({
                 parts,
-                context: props.selection.length ? { selection: props.selection.map(s => s.id) } : undefined,
+                context: messageContext(props),
               })
             }
           />
@@ -239,6 +251,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
           onBack={() => props.onOpenThread(null)}
           typingNames={typingNames(props.typing, props.activeChatId, rootId)}
           renderProposal={props.renderProposal}
+          renderRun={props.renderRun}
           {...actions}
           composer={
             <Composer
@@ -250,7 +263,9 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
               showAlsoToChannel
               channelName={props.chatTitle}
               onTyping={() => props.sendTyping(props.activeChatId, rootId)}
-              onSend={(parts, { alsoToChannel }) => send.mutateAsync({ parts, threadRootId: rootId, alsoToChannel })}
+              onSend={(parts, { alsoToChannel }) =>
+                send.mutateAsync({ parts, threadRootId: rootId, alsoToChannel, context: messageContext(props, false) })
+              }
             />
           }
         />
@@ -294,6 +309,7 @@ function DraftCommentView(props: ChatPanelProps & { chatTitle: string }) {
             const m = await send.mutateAsync({
               parts,
               anchor: { operatorId: draft.operatorId, label: props.operatorName(draft.operatorId) ?? draft.label },
+              context: messageContext(props, false),
             });
             props.onDraftCommentDone(m.id);
           }}

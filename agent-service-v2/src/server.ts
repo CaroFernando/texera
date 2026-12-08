@@ -48,6 +48,14 @@ import { createDrizzleProposalRepo } from "./proposals/repo";
 import { proposalRoutes } from "./proposals/routes";
 import { createProposalService, type ProposalService } from "./proposals/service";
 import { createWorkflowWriter } from "./proposals/writer";
+import { createCuLister, createCuResolver, createRunExecutor } from "./runs/executor";
+import { createDrizzleRunRepo } from "./runs/repo";
+import { createWarehouseResolver } from "./runs/warehouse";
+import { runRoutes } from "./runs/routes";
+import { createRunService } from "./runs/service";
+import { createVersionService } from "./versions/service";
+import { createVersionWriter } from "./versions/writer";
+import { versionRoutes } from "./versions/routes";
 
 const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -99,10 +107,11 @@ async function main() {
       },
     },
   });
+  const chatPort = createProposalChatPort({ repo: chatRepo, hub: chatHub });
   const proposals = createProposalService({
     repo: createDrizzleProposalRepo(db),
     writer: createWorkflowWriter({ collab }),
-    chat: createProposalChatPort({ repo: chatRepo, hub: chatHub }),
+    chat: chatPort,
     hub: chatHub,
     texera,
     collabState: collab.state,
@@ -113,6 +122,36 @@ async function main() {
     proposals.sweepExpired().catch(err => logger.error({ err: safeErr(err) }, "could not expire proposals"));
   }, 60_000);
   sweepTimer.unref();
+
+  const runRepo = createDrizzleRunRepo(db);
+  const runs = createRunService({
+    repo: runRepo,
+    executor: createRunExecutor({ endpoint: env.EXECUTION_ENDPOINT }),
+    cu: createCuResolver({ endpoint: env.COMPUTING_UNIT_MANAGING_ENDPOINT }),
+    warehouse: createWarehouseResolver({ endpoint: env.TEXERA_DASHBOARD_SERVICE_ENDPOINT }),
+    usableCuids: createCuLister({ endpoint: env.COMPUTING_UNIT_MANAGING_ENDPOINT }),
+    collabState: collab.state,
+    settings: wid => proposals.settings(wid),
+    texera,
+    chat: chatPort,
+    hub: chatHub,
+    timeoutSeconds: env.AGENT_RUN_TIMEOUT_SECONDS,
+    logger,
+  });
+  try {
+    const interruptedRuns = await runs.sweepInterrupted();
+    if (interruptedRuns > 0) logger.info({ interruptedRuns }, "marked agent runs interrupted by a restart as failed");
+  } catch (err) {
+    logger.error({ err: safeErr(err) }, "could not sweep interrupted agent runs");
+  }
+  const versions = createVersionService({
+    texeraEndpoint: env.TEXERA_DASHBOARD_SERVICE_ENDPOINT,
+    texera,
+    writer: createVersionWriter({ collab, ledger: createLedger(ledgerStore) }),
+    proposals,
+    chat: chatPort,
+    listChatIds: async wid => (await chatRepo.listChats(wid)).filter(c => c.archivedAt === null).map(c => c.id),
+  });
 
   const modelId = resolveModelId(env.LLM_MODEL, DEFAULT_AGENT_MODEL);
   const llm = { baseURL: env.LLM_BASE_URL, apiKey: env.LLM_API_KEY, providerName: env.LLM_PROVIDER_NAME };
@@ -131,10 +170,20 @@ async function main() {
     maxSteps: env.AGENT_MAX_STEPS,
     contextChars: env.AGENT_CONTEXT_CHARS,
     proposals,
+    runs,
+    // Internal read for follow-up reports (the run's own user started the turn; no extra access check).
+    results: async (runId, operatorId) => {
+      const run = await runRepo.getRun(runId);
+      const stored = run?.results?.[operatorId];
+      return stored ? { operatorId, ...stored } : null;
+    },
     workflowAccess: async (wid, token) => ({ readonly: (await texera.getWorkflow(wid, token)).readonly }),
     logger,
   });
   agentRef.runner = runner;
+  runs.onRunEnded((run, ctx) => {
+    runner.followUpRun(run, ctx).catch(err => logger.error({ err: safeErr(err) }, "could not start the run report"));
+  });
   try {
     const interrupted = await runner.sweepInterrupted();
     if (interrupted > 0) logger.info({ interrupted }, "marked agent turns interrupted by a restart as failed");
@@ -158,6 +207,8 @@ async function main() {
   });
 
   app.route("/", proposalRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: proposals }));
+  app.route("/", runRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: runs }));
+  app.route("/", versionRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: versions }));
 
   const server = serve({ fetch: app.fetch, port: env.PORT }, info => {
     logger.info({ url: `http://localhost:${info.port}/api/v2/health` }, "agent-service-v2 listening");

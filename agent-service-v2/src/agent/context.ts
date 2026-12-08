@@ -40,6 +40,8 @@ export interface ContextInput {
   task: string;
   /** The edit mode this turn runs in, shown to the model (see prompts.editModeText). */
   editMode?: string;
+  /** For a follow-up turn: the finished run's status, operators and sample rows. */
+  runReport?: string;
   /** Cancels compaction along with the turn. */
   abortSignal?: AbortSignal;
 }
@@ -90,6 +92,7 @@ function contextBlocks(input: ContextInput): string {
     `<workflow>\n${input.workflowOutline}\n</workflow>`,
     `<changes_since_your_last_reply>\n${changes}\n</changes_since_your_last_reply>`,
     `<selected_operators>${selection}</selected_operators>`,
+    ...(input.runReport ? [`<run_finished>\n${input.runReport}\n</run_finished>`] : []),
     `<edit_mode>\n${input.editMode ?? "Edit mode: read-only (you cannot change the workflow in this turn)"}\n</edit_mode>`,
     `<operator_catalog>\n${input.catalog}\n</operator_catalog>`,
   ].join("\n\n");

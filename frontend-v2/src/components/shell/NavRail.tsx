@@ -63,7 +63,14 @@ export function NavRail({ user }: { user?: NavRailUser | null }) {
         <LayoutGrid width={17} height={17} aria-hidden="true" />
       </NavLink>
 
-      <DisabledItem label="Datasets" Icon={Database} />
+      <NavLink
+        to="/datasets"
+        title="Datasets"
+        aria-label="Datasets"
+        className={({ isActive }) => cn(ITEM_CLASS, ENABLED_CLASS, isActive && "bg-agent-soft text-ink")}
+      >
+        <Database width={17} height={17} aria-hidden="true" />
+      </NavLink>
       <DisabledItem label="Versions" Icon={History} />
       <DisabledItem label="Runs" Icon={GitBranch} />
       <DisabledItem label="Agents" Icon={Sparkles} />

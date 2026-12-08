@@ -1,5 +1,14 @@
-import { addOperator, newOperatorFromSchema, type OperatorMetadata, type Point } from "@texera-v2/protocol";
-import { Boxes, Eye, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
+import {
+  addOperator,
+  newOperatorFromSchema,
+  terminalOperatorIds,
+  workflowToYDoc,
+  type AgentRun,
+  type OperatorMetadata,
+  type Point,
+} from "@texera-v2/protocol";
+import * as Y from "yjs";
+import { Boxes, Eye, History, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
@@ -17,6 +26,13 @@ import { useChatEvents, useChats, useComments, useMembers } from "@/features/cha
 import type { CommentPin } from "@/features/canvas/flow-mapping";
 import { ChatPanel, type DraftComment } from "./ChatPanel";
 import { ProposalSlot } from "./ProposalSlot";
+import { RunSlot } from "./RunSlot";
+import { ResultsDock } from "./ResultsDock";
+import { RunToolbar } from "@/features/run-ui";
+import { VersionsPanel } from "@/features/versions";
+import { useExecution } from "@/features/execution/use-execution";
+import { useSelectedComputingUnit } from "@/features/execution/use-computing-unit";
+import { useSelectedWarehouse } from "@/features/execution/use-warehouse";
 import { AgentSettingsDialog } from "@/features/agent-settings";
 import {
   locksByOperator,
@@ -25,6 +41,13 @@ import {
   useResolveAnnotation,
   useUpdateAgentSettings,
   useWorkflowAgentState,
+  lastFinishedRun,
+  runStatsByOperator,
+  useCloneVersion,
+  useRestoreVersion,
+  useVersionContent,
+  useVersions,
+  useWorkflowRuns,
 } from "@/features/workflow-state";
 
 export function WorkflowEditor({ wid }: { wid: number }) {
@@ -102,9 +125,81 @@ export function WorkflowEditor({ wid }: { wid: number }) {
   const locks = useMemo(() => (agentState.data ? locksByOperator(agentState.data) : undefined), [agentState.data]);
   const canWrite = agentState.data?.canWrite ?? false;
 
+  // ---- runs (M2): human runs over /wsapi, agent runs from the runs cache ----
+  const unit = useSelectedComputingUnit(wid, user?.uid ?? 0);
+  const warehouse = useSelectedWarehouse(user?.uid ?? 0);
+  const execution = useExecution({
+    wid,
+    uid: user?.uid ?? 0,
+    cuid: unit.cuid,
+    token,
+    doc: session.doc,
+    warehouseId: warehouse.whid,
+    // Unknown until the status loads (or if it fails): assume required, so a run never goes out without one.
+    warehouseEnabled: warehouse.enabled ?? true,
+  });
+  const runs = useWorkflowRuns(wid);
+  const [resultsOpen, setResultsOpen] = useState(false);
+  // A run that fails shows why: open the results drawer when new errors arrive.
+  const errorCount = execution.errors.length;
+  const [seenErrors, setSeenErrors] = useState(0);
+  if (errorCount !== seenErrors) {
+    setSeenErrors(errorCount);
+    if (errorCount > 0 && execution.startedAt !== null) setResultsOpen(true);
+  }
+  const [resultOperatorId, setResultOperatorId] = useState<string | null>(null);
+  const [agentRunView, setAgentRunView] = useState<{ run: AgentRun; operatorId: string } | null>(null);
+  const humanRan = execution.startedAt !== null || Object.keys(execution.operatorStats).length > 0;
+  const lastAgentRun = useMemo(() => lastFinishedRun(runs.data ?? []), [runs.data]);
+  const runStats = useMemo(() => {
+    if (humanRan) {
+      const out: Record<
+        string,
+        { state: string; rowsIn: number; rowsOut: number; error?: string | null; source: "you" }
+      > = {};
+      for (const [id, st] of Object.entries(execution.operatorStats)) {
+        const err = execution.errors.find(e => e.operatorId === id);
+        out[id] = {
+          state: st.operatorState,
+          rowsIn: st.aggregatedInputRowCount,
+          rowsOut: st.aggregatedOutputRowCount,
+          error: err ? err.message : null,
+          source: "you",
+        };
+      }
+      return out;
+    }
+    if (!lastAgentRun) return null;
+    return Object.fromEntries(
+      Object.entries(runStatsByOperator(lastAgentRun)).map(([id, st]) => [id, { ...st, source: "agent" as const }]),
+    );
+  }, [humanRan, execution.operatorStats, execution.errors, lastAgentRun]);
+
+  // ---- versions ----
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [previewVid, setPreviewVid] = useState<number | null>(null);
+  const versions = useVersions(versionsOpen ? wid : 0);
+  const versionContent = useVersionContent(wid, previewVid);
+  const restore = useRestoreVersion(wid);
+  const cloneVersion = useCloneVersion();
+  const previewDoc = useMemo(
+    () => (versionContent.data ? workflowToYDoc(versionContent.data, new Y.Doc()) : null),
+    [versionContent.data],
+  );
+
   const operatorLabel = (id: string) => {
     const op = graph.operators.find(o => o.operatorID === id);
-    return op ? op.customDisplayName || typeLabels[op.operatorType] || op.operatorType : undefined;
+    if (op) return op.customDisplayName || typeLabels[op.operatorType] || op.operatorType;
+    // Operators a pending proposal would add are not on the canvas yet, but chat refs to them are not "deleted".
+    for (const p of agentState.data?.proposals ?? []) {
+      if (p.status !== "pending") continue;
+      for (const c of p.commands) {
+        if (c.op === "addOperator" && c.operator.operatorID === id) {
+          return c.operator.customDisplayName || typeLabels[c.operator.operatorType] || c.operator.operatorType;
+        }
+      }
+    }
+    return undefined;
   };
   const composerOperators = graph.operators.map(o => ({ id: o.operatorID, label: operatorLabel(o.operatorID)! }));
   const selectionChips = liveSelection.map(id => ({ id, label: operatorLabel(id) ?? id }));
@@ -171,6 +266,20 @@ export function WorkflowEditor({ wid }: { wid: number }) {
         {activeChatId && chats.data && user ? (
           <ChatPanel
             wid={wid}
+            cuid={unit.cuid}
+            renderRun={id => (
+              <RunSlot
+                wid={wid}
+                runId={id}
+                canWrite={canWrite}
+                operatorName={operatorLabel}
+                onOpenResults={(run, operatorId) => {
+                  setAgentRunView({ run, operatorId });
+                  setResultOperatorId(operatorId);
+                  setResultsOpen(true);
+                }}
+              />
+            )}
             renderProposal={id => (
               <ProposalSlot
                 proposalId={id}
@@ -235,9 +344,17 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           </div>
         )}
         <WorkflowCanvas
-          doc={session.doc}
+          doc={previewDoc ?? session.doc}
           origin={origin}
-          readOnly={readOnly}
+          readOnly={readOnly || !!previewDoc}
+          runStats={previewDoc ? null : runStats}
+          runInFlight={execution.runInFlight}
+          onRunToOperator={id => {
+            if (execution.run(id)) {
+              setResultOperatorId(id);
+              setResultsOpen(true);
+            }
+          }}
           typeLabels={typeLabels}
           selection={liveSelection}
           onSelectionChange={ids => {
@@ -280,6 +397,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           onTool={setTool}
           catalogOpen={catalogOpen}
           onToggleCatalog={() => setCatalogOpen(o => !o)}
+          bottom={resultsOpen ? 296 : 48}
         />
 
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex items-center gap-2">
@@ -295,6 +413,95 @@ export function WorkflowEditor({ wid }: { wid: number }) {
               {agentState.data.settings.edit === "auto" ? "Texera applies changes" : "Texera proposes changes"}
             </button>
           )}
+        </div>
+        <div className="pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
+          <div className="pointer-events-auto">
+            <RunToolbar
+              units={unit.units ?? []}
+              cuid={unit.cuid}
+              onSelectUnit={unit.select}
+              state={execution.executionState}
+              connection={execution.connection}
+              canRun={execution.canRun && !readOnly && !previewDoc}
+              durationMs={execution.duration.ms}
+              onRun={() => {
+                if (execution.run()) {
+                  setAgentRunView(null);
+                  setResultsOpen(true);
+                  if (!resultOperatorId) {
+                    const terminals = terminalOperatorIds({
+                      ...EMPTY_CONTENT,
+                      operators: graph.operators,
+                      links: graph.links,
+                    });
+                    setResultOperatorId(terminals[0] ?? null);
+                  }
+                }
+              }}
+              onPause={execution.pause}
+              onResume={execution.resume}
+              onStop={execution.stop}
+              unitsLoading={unit.isLoading}
+              noUnitsHint={
+                execution.warehouseRequired
+                  ? "No warehouse yet. Create one in Texera to run workflows."
+                  : "No computing unit yet. Create one in Texera to run workflows."
+              }
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setVersionsOpen(o => !o);
+              setPreviewVid(null);
+            }}
+            className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[11.5px] text-ink-2 hover:text-ink"
+            title="Version history"
+            aria-pressed={versionsOpen}
+          >
+            <History size={12} /> History
+          </button>
+        </div>
+        {versionsOpen && (
+          <div className="absolute top-14 right-3 bottom-16 z-20 w-[320px]">
+            <VersionsPanel
+              versions={versions.data ?? []}
+              loading={versions.isLoading}
+              selectedVid={previewVid}
+              onSelect={setPreviewVid}
+              canRestore={canWrite}
+              restoring={restore.isPending}
+              error={restore.error ? `Couldn't restore: ${restore.error.message}` : null}
+              onRestore={vid =>
+                restore.mutate(vid, {
+                  onSuccess: () => {
+                    setPreviewVid(null);
+                    setVersionsOpen(false);
+                  },
+                })
+              }
+              onClone={vid => cloneVersion.mutate({ vid })}
+              onClose={() => {
+                setVersionsOpen(false);
+                setPreviewVid(null);
+              }}
+            />
+          </div>
+        )}
+        <div className="absolute right-0 bottom-0 left-0 z-10">
+          <ResultsDock
+            wid={wid}
+            open={resultsOpen}
+            onToggle={() => setResultsOpen(o => !o)}
+            execution={execution}
+            operators={composerOperators}
+            activeOperatorId={resultOperatorId}
+            onSelectOperator={id => {
+              setResultOperatorId(id);
+              if (agentRunView) setAgentRunView({ ...agentRunView, operatorId: id });
+            }}
+            agentRun={agentRunView}
+          />
         </div>
         {agentState.data && (
           <AgentSettingsDialog
@@ -332,6 +539,14 @@ export function WorkflowEditor({ wid }: { wid: number }) {
     </div>
   );
 }
+
+const EMPTY_CONTENT = {
+  operators: [],
+  operatorPositions: {},
+  links: [],
+  commentBoxes: [],
+  settings: { dataTransferBatchSize: 400, executionMode: "PIPELINED" as const },
+};
 
 function StatusPill({ status, readOnly }: { status: string; readOnly: boolean }) {
   if (status === "offline") {
@@ -379,11 +594,14 @@ function CanvasToolbar({
   onTool,
   catalogOpen,
   onToggleCatalog,
+  bottom,
 }: {
   tool: "select" | "comment";
   onTool(t: "select" | "comment"): void;
   catalogOpen: boolean;
   onToggleCatalog(): void;
+  /** Distance from the bottom edge, so the results drawer never covers the tools. */
+  bottom: number;
 }) {
   const btn = (active: boolean) =>
     cn(
@@ -391,7 +609,10 @@ function CanvasToolbar({
       active && "bg-agent text-on-accent hover:bg-agent",
     );
   return (
-    <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-line bg-surface p-1 shadow-lg">
+    <div
+      style={{ bottom }}
+      className="absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-line bg-surface p-1 shadow-lg"
+    >
       <button type="button" className={btn(tool === "select")} onClick={() => onTool("select")} title="Select (V)">
         <MousePointer2 size={14} /> Select
       </button>

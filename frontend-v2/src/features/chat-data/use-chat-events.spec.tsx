@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
-import type { Message, WorkflowAgentState } from "@texera-v2/protocol";
+import type { AgentRun, Message, WorkflowAgentState } from "@texera-v2/protocol";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,8 @@ import type { EventSocketLike } from "@/lib/events";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { makeToken } from "@/lib/test-utils";
-import { agentStateKey } from "../workflow-state";
+import { agentStateKey, runsKey } from "../workflow-state";
+import { makeRun as makeWorkflowRun } from "../workflow-state/test-fixtures";
 import { makeProposal as makeWorkflowProposal, makeState as makeWorkflowState } from "../workflow-state/test-fixtures";
 import { TYPING_TTL_MS, useChatEvents } from "./use-chat-events";
 import { makeMessage } from "./test-fixtures";
@@ -226,6 +227,7 @@ describe("useChatEvents reconnect", () => {
       queryKeys.threads,
       queryKeys.members(7),
       agentStateKey(7),
+      runsKey(7),
     ]);
   });
 });
@@ -270,5 +272,24 @@ describe("useChatEvents workflow frames", () => {
     );
 
     expect(client.getQueryData<WorkflowAgentState>(agentStateKey(7))!.proposals.map(p => p.id)).toEqual(["p1"]);
+  });
+});
+
+describe("useChatEvents run frames", () => {
+  it("routes run frames into the runs cache", () => {
+    const client = new QueryClient();
+    client.setQueryData(runsKey(7), [makeWorkflowRun({ id: "r1", status: "queued" })]);
+    renderHook(() => useChatEvents({ wid: 7, chatIds: ["c1"], activeChatId: null }), { wrapper: wrapperFor(client) });
+    act(() => socket().open());
+
+    act(() =>
+      socket().receive({
+        type: "run.updated",
+        topic: "workflow:7",
+        run: makeWorkflowRun({ id: "r1", status: "running" }),
+      }),
+    );
+
+    expect(client.getQueryData<AgentRun[]>(runsKey(7))![0]?.status).toBe("running");
   });
 });

@@ -81,6 +81,18 @@ export interface ProposalService extends ProposalPort {
   onUserChanges(wid: number, user: SessionUser, before: WorkflowContent, after: WorkflowContent): Promise<void>;
   /** Makes pending proposals whose locks expired stale ("expired"). Run periodically. */
   sweepExpired(): Promise<void>;
+  /** Marks every pending proposal of the workflow stale (e.g. a version was restored). Returns how many. */
+  staleAllPending(wid: number, user: SessionUser, reason: string): Promise<number>;
+  /**
+   * Runs `work` in the workflow's decision queue, so it never interleaves with accept, reject, revert or keep. The
+   * callback gets the unserialized staleAllPending (calling the public one inside would deadlock).
+   */
+  runExclusive<T>(
+    wid: number,
+    work: (locked: {
+      staleAllPending: (wid: number, user: SessionUser, reason: string) => Promise<number>;
+    }) => Promise<T>,
+  ): Promise<T>;
 }
 
 const writesOf = (t: ReturnType<typeof touchedEntities>) => [...t.added, ...t.modified, ...t.removed];
@@ -526,7 +538,9 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
     return next;
   }
 
-  const impl: Omit<ProposalService, "sweepExpired"> & { sweepHolder(wid: number, holderId: string): Promise<void> } = {
+  const impl: Omit<ProposalService, "sweepExpired" | "runExclusive"> & {
+    sweepHolder(wid: number, holderId: string): Promise<void>;
+  } = {
     settings: settingsOf,
 
     async locks(wid) {
@@ -717,6 +731,21 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
       }
     },
 
+    async staleAllPending(wid: number, user: SessionUser, reason: string) {
+      const pending = await repo.listPending(wid);
+      for (const p of pending) {
+        const content = p.draftContent;
+        const ids = content ? writesOf(touchedEntities(content, p.commands)) : [];
+        const conflicts = ids.map(entityId => ({
+          entityId,
+          label: content ? labelOf(content, entityId) : entityId,
+          by: user.name,
+        }));
+        await markStale(p, conflicts, `${reason} (by ${user.name})`);
+      }
+      return pending.length;
+    },
+
     async sweepHolder(wid: number, holderId: string) {
       const p = await repo.getProposal(holderId);
       if (!p || p.status !== "pending") return;
@@ -741,6 +770,9 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
     revert: async (user, token, proposalId) =>
       serial(await widOf(proposalId), () => impl.revert(user, token, proposalId)),
     keep: async (user, token, proposalId) => serial(await widOf(proposalId), () => impl.keep(user, token, proposalId)),
+    staleAllPending: (wid, user, reason) => serial(wid, () => impl.staleAllPending(wid, user, reason)),
+    runExclusive: (wid, work) =>
+      serial(wid, () => work({ staleAllPending: (w, u, r) => impl.staleAllPending(w, u, r) })),
     breakLock: (user, token, wid, operatorId) => serial(wid, () => impl.breakLock(user, token, wid, operatorId)),
     onUserChanges: (wid, user, before, after) => serial(wid, () => impl.onUserChanges(wid, user, before, after)),
     async sweepExpired() {

@@ -61,11 +61,16 @@ describe("AppShell", () => {
 
   it("renders the not-yet-built items as disabled with a Coming soon hint", () => {
     renderShell();
-    for (const name of ["Datasets", "Versions", "Runs", "Agents", "Settings"]) {
+    for (const name of ["Versions", "Runs", "Agents", "Settings"]) {
       const btn = screen.getByRole("button", { name });
       expect(btn).toBeDisabled();
       expect(btn).toHaveAttribute("title", "Coming soon");
     }
+  });
+
+  it("links to the datasets page", () => {
+    renderShell();
+    expect(screen.getByRole("link", { name: "Datasets" })).toHaveAttribute("href", "/datasets");
   });
 
   it("switches the dark class on <html> when the theme toggle is clicked", async () => {

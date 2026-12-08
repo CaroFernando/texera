@@ -1,5 +1,6 @@
 import "./test-dom";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
 import { addLink, addOperator, type OperatorPredicate } from "@texera-v2/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -224,5 +225,42 @@ describe("WorkflowCanvas locks", () => {
     fireEvent.keyDown(window, { key: "Delete" });
     expect(doc.getMap("operatorIDMap").has("c")).toBe(true);
     expect(doc.getMap("operatorLinkMap").has("l2")).toBe(true);
+  });
+});
+
+describe("WorkflowCanvas run stats", () => {
+  const stats = {
+    a: { state: "COMPLETED", rowsIn: 0, rowsOut: 1204, source: "you" as const },
+    b: { state: "COMPLETED", rowsIn: 1204, rowsOut: 87, source: "agent" as const },
+  };
+
+  it("shows the row chip per operator", () => {
+    render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        runStats={stats}
+      />,
+    );
+    expect(screen.getByText("0 → 1,204 rows")).toBeInTheDocument();
+    expect(screen.getByText("1,204 → 87 rows")).toBeInTheDocument();
+  });
+
+  it("calls onRunToOperator with the operator id", async () => {
+    const onRun = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        onRunToOperator={onRun}
+      />,
+    );
+    await user.click(screen.getAllByLabelText(/Run up to/)[1]);
+    expect(onRun).toHaveBeenCalledWith("b");
   });
 });
