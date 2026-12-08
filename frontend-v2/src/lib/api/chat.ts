@@ -50,6 +50,11 @@ export function createChat(wid: number, title: string): Promise<Chat> {
   return apiFetch<Chat>("/api/v2/chats", { method: "POST", body: { wid, title }, schema: ChatSchema });
 }
 
+/** The caller's private chat with the agent on `wid`. The server creates it on first use (200). */
+export function openPrivateChat(wid: number): Promise<Chat> {
+  return apiFetch<Chat>("/api/v2/chats/private", { method: "POST", body: { wid }, schema: ChatSchema });
+}
+
 export function updateChat(chatId: string, patch: ChatPatch): Promise<Chat> {
   return apiFetch<Chat>(chatPath(chatId), { method: "PATCH", body: patch, schema: ChatSchema });
 }
@@ -106,6 +111,19 @@ export function toggleReaction(messageId: string, emoji: string): Promise<Messag
 /** People who can open the workflow, for @mentions. */
 export function listMembers(wid: number): Promise<Member[]> {
   return apiFetch<Member[]>(`/api/v2/workflows/${wid}/members`, { schema: MembersSchema });
+}
+
+/**
+ * "Share to #channel": copies a finished agent reply from the caller's private chat into a group chat of the same
+ * workflow. Returns the system message created there (201). 400 for a reply that cannot be shared, 404 when the
+ * caller cannot see the message.
+ */
+export function shareMessage(messageId: string, targetChatId: string): Promise<Message> {
+  return apiFetch<Message>(`${messagePath(messageId)}/share`, {
+    method: "POST",
+    body: { targetChatId },
+    schema: MessageSchema,
+  });
 }
 
 /** Stops a running agent turn. 202 when stopped, 404 for an unknown turn, 409 when the turn already finished. */

@@ -40,8 +40,8 @@ describe("chats", () => {
     const a = await r.createChat(7, "general", 1);
     await r.createChat(8, "other", 1);
     const b = await r.createChat(7, "random", 1);
-    expect((await r.listChats(7)).map(c => c.id)).toEqual([a.id, b.id]);
-    expect(await r.listChats(9)).toEqual([]);
+    expect((await r.listChats(7, 1)).map(c => c.id)).toEqual([a.id, b.id]);
+    expect(await r.listChats(9, 1)).toEqual([]);
   });
 
   it("rejects a duplicate title in the same workflow, case-insensitively", async () => {
@@ -70,9 +70,83 @@ describe("chats", () => {
   it("returns null for an unknown chat", async () => {
     expect(await repo().getChat("00000000-0000-4000-8000-000000000000")).toBeNull();
   });
+
+  it("creates group chats with visibility group and no owner", async () => {
+    const r = repo();
+    const a = await r.createChat(7, "general", 1);
+    expect(a).toMatchObject({ visibility: "group", ownerUid: null });
+  });
+});
+
+describe("private chats", () => {
+  it("creates one private chat per user per workflow, titled You + Texera, and returns it again", async () => {
+    const r = repo();
+    const first = await r.getOrCreatePrivateChat(7, 1);
+    expect(first).toMatchObject({ wid: 7, title: "You + Texera", visibility: "private", ownerUid: 1 });
+    const again = await r.getOrCreatePrivateChat(7, 1);
+    expect(again.id).toBe(first.id);
+    expect((await r.getOrCreatePrivateChat(7, 2)).id).not.toBe(first.id);
+    expect((await r.getOrCreatePrivateChat(8, 1)).id).not.toBe(first.id);
+  });
+
+  it("returns the same private chat for concurrent first calls", async () => {
+    const r = repo();
+    const rows = await Promise.all([1, 2, 3, 4].map(() => r.getOrCreatePrivateChat(7, 1)));
+    expect(new Set(rows.map(row => row.id)).size).toBe(1);
+    expect((await r.listChats(7, 1)).filter(c => c.visibility === "private")).toHaveLength(1);
+  });
+
+  it("lists a workflow's group chats and only the caller's own private chat", async () => {
+    const r = repo();
+    const general = await r.createChat(7, "general", 1);
+    const mine = await r.getOrCreatePrivateChat(7, 1);
+    const theirs = await r.getOrCreatePrivateChat(7, 2);
+    const otherWorkflow = await r.getOrCreatePrivateChat(8, 1);
+    const forAlice = (await r.listChats(7, 1)).map(c => c.id);
+    expect(forAlice).toEqual([general.id, mine.id]);
+    expect(forAlice).not.toContain(theirs.id);
+    expect(forAlice).not.toContain(otherWorkflow.id);
+    expect((await r.listChats(7, 3)).map(c => c.id)).toEqual([general.id]);
+  });
+
+  it("does not count a private chat as a group chat for the title rules", async () => {
+    const r = repo();
+    await r.getOrCreatePrivateChat(7, 1);
+    // The private chat's title is not reserved: a group chat may take it, and then only group titles clash.
+    await expect(r.createChat(7, "you + texera", 1)).resolves.toMatchObject({ visibility: "group" });
+    await expect(r.createChat(7, "YOU + TEXERA", 2)).rejects.toBeInstanceOf(ChatConflict);
+  });
+
+  it("does not let a group chat's rename clash with a private chat title", async () => {
+    const r = repo();
+    const group = await r.createChat(7, "general", 1);
+    await r.getOrCreatePrivateChat(7, 1);
+    await expect(r.updateChat(group.id, { title: "You + Texera" })).resolves.toMatchObject({ title: "You + Texera" });
+  });
+
+  it("keeps a private chat's title and owner through reads", async () => {
+    const r = repo();
+    const mine = await r.getOrCreatePrivateChat(7, 1);
+    expect(await r.getChat(mine.id)).toMatchObject({ visibility: "private", ownerUid: 1, title: "You + Texera" });
+  });
 });
 
 describe("messages", () => {
+  it("stores a shared-from-private-chat stamp on system messages and returns null otherwise", async () => {
+    const r = repo();
+    const chat = await r.createChat(7, "general", 1);
+    const shared = {
+      byUid: 2,
+      byName: "ben",
+      agentName: "Texera",
+    };
+    const stamped = await r.insertMessage(msg(chat.id, { authorKind: "system", authorUid: null, shared }));
+    expect(stamped.message.shared).toEqual(shared);
+    const plain = await r.insertMessage(msg(chat.id));
+    expect(plain.message.shared).toBeNull();
+    expect((await r.getMessage(stamped.message.id))?.shared).toEqual(shared);
+  });
+
   it("is idempotent on (chatId, clientMessageId)", async () => {
     const r = repo();
     const chat = await r.createChat(7, "general", 1);

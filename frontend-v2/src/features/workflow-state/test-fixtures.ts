@@ -1,5 +1,7 @@
 import {
   DEFAULT_AUTONOMY,
+  GROUP_ORIGIN,
+  type AgentDraft,
   type AgentRun,
   type Annotation,
   type Lock,
@@ -25,6 +27,20 @@ export function makeProposal(overrides: Partial<Proposal> & { id: string }): Pro
     decidedAt: null,
     createdAt: "2026-01-01T00:00:00.000Z",
     number: 1,
+    origin: GROUP_ORIGIN,
+    ...overrides,
+  };
+}
+
+export function makeDraft(overrides: Partial<AgentDraft> & { turnId: string }): AgentDraft {
+  return {
+    wid: 7,
+    chatId: "c1",
+    agent: { handle: "texera", name: "Texera" },
+    requestedBy: { uid: 2, name: "bob" },
+    origin: GROUP_ORIGIN,
+    commands: [],
+    updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -61,6 +77,7 @@ export function makeState(overrides: Partial<WorkflowAgentState> = {}): Workflow
     locks: [],
     annotations: [],
     settings: DEFAULT_AUTONOMY,
+    drafts: [],
     canWrite: true,
     ...overrides,
   };

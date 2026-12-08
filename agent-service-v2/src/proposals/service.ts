@@ -2,6 +2,7 @@ import {
   AutonomySettingsSchema,
   layoutAddedOperators,
   DEFAULT_AUTONOMY,
+  GROUP_ORIGIN,
   LOCK_TTL_SECONDS,
   workflowTopic,
   baseRevisions as computeBaseRevisions,
@@ -28,7 +29,7 @@ import type { TexeraAccessClient, TexeraClient } from "../texera/client";
 import { TexeraError } from "../texera/client";
 import { logger } from "../logger";
 import type { ProposalChatPort } from "../chat/system";
-import type { DraftInput, LockResult, ProposalPort, TurnHolder } from "./port";
+import type { DraftBoard, DraftInput, LockResult, ProposalPort, TurnHolder } from "./port";
 import type { NewAnnotation, ProposalRecord, ProposalRepo, LockHolder } from "./repo";
 import type { WorkflowWriter, WriteResult } from "./writer";
 
@@ -56,6 +57,8 @@ export interface ProposalServiceDeps {
   /** Live room state: the latest content of a loaded room is preferred over Texera's copy. */
   collabState: Pick<CollabState, "rooms">;
   ledger: Pick<ChangeStore, "latestByEntity">;
+  /** Live drafts of running turns (WorkflowAgentState.drafts). Absent → no live drafts are reported. */
+  drafts?: Pick<DraftBoard, "list">;
   now?: () => Date;
 }
 
@@ -117,11 +120,12 @@ function toDto(p: ProposalRecord): Proposal {
     decidedAt: p.decidedAt,
     createdAt: p.createdAt,
     number: p.number,
+    origin: p.origin,
   };
 }
 
 export function createProposalService(deps: ProposalServiceDeps): ProposalService {
-  const { repo, writer, chat, hub, texera, collabState, ledger } = deps;
+  const { repo, writer, chat, hub, texera, collabState, ledger, drafts } = deps;
   const now = deps.now ?? (() => new Date());
   const ttl = (seconds: number) => new Date(now().getTime() + seconds * 1000);
 
@@ -365,6 +369,7 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
       draftContent: input.draftContent,
       mode,
       status: "pending",
+      origin: input.origin ?? GROUP_ORIGIN,
       createdAt,
     });
 
@@ -576,6 +581,7 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
         annotations,
         settings,
         canWrite: !wf.readonly,
+        drafts: drafts?.list(wid) ?? [],
       };
     },
 

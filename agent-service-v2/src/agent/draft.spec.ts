@@ -41,4 +41,13 @@ describe("Draft", () => {
     expect(draft.base.operators[0].customDisplayName).toBe("Filter");
     expect(base.operators[0].customDisplayName).toBe("Filter");
   });
+
+  it("calls onChange after each accepted command, with the commands so far, and not for a rejected one", () => {
+    const seen: number[] = [];
+    const draft = new Draft(workflow([operator("op-1")]), { onChange: commands => seen.push(commands.length) });
+    draft.add(rename("c1", "op-1", "Big rows"));
+    expect(draft.add(rename("c2", "ghost", "x")).ok).toBe(false);
+    draft.add(annotate("c3", "op-1"));
+    expect(seen).toEqual([1, 2]);
+  });
 });

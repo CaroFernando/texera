@@ -10,6 +10,8 @@ const CHATS: Chat[] = [
     id: "chat-1",
     wid: 33,
     title: "general",
+    visibility: "group",
+    ownerUid: null,
     archived: false,
     createdAt: "2026-12-07T09:00:00.000Z",
     lastMessageAt: null,
@@ -19,6 +21,8 @@ const CHATS: Chat[] = [
     id: "chat-2",
     wid: 33,
     title: "random",
+    visibility: "group",
+    ownerUid: null,
     archived: false,
     createdAt: "2026-12-07T09:00:00.000Z",
     lastMessageAt: null,
@@ -34,6 +38,8 @@ function renderHeader(overrides: Partial<ChannelHeaderProps> = {}) {
     onCreateChat: vi.fn(),
     memberCount: MEMBERS.length,
     members: MEMBERS,
+    privateChat: null,
+    onOpenPrivate: vi.fn(),
     ...overrides,
   };
   render(<ChannelHeader {...props} />);
@@ -95,5 +101,69 @@ describe("ChannelHeader", () => {
     expect(items[1]).toHaveTextContent("Can edit");
     expect(within(items[1]!).getByRole("img", { name: "online" })).toBeInTheDocument();
     expect(within(items[0]!).queryByRole("img", { name: "online" })).toBeNull();
+  });
+});
+
+const PRIVATE: Chat = {
+  id: "chat-p",
+  wid: 33,
+  title: "You + Texera",
+  visibility: "private",
+  ownerUid: 2,
+  archived: false,
+  createdAt: "2026-12-07T09:00:00.000Z",
+  lastMessageAt: null,
+  unreadCount: 2,
+};
+
+describe("ChannelHeader private chat", () => {
+  it("lists You + Texera after the channels with a lock and its unread badge, and opens it via onOpenPrivate", async () => {
+    const user = userEvent.setup();
+    const props = renderHeader({ chats: [...CHATS, PRIVATE], privateChat: PRIVATE });
+    await user.click(screen.getByRole("button", { name: "general" }));
+    const menu = screen.getByRole("button", { name: /random/ }).parentElement as HTMLElement;
+    const names = within(menu)
+      .getAllByRole("button")
+      .map(b => b.textContent ?? "");
+    const privateIdx = names.findIndex(n => n.startsWith("You + Texera"));
+    expect(privateIdx).toBeGreaterThan(names.findIndex(n => n.startsWith("random")));
+    expect(within(menu).getByLabelText("2 unread")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /You \+ Texera/ }));
+    expect(props.onOpenPrivate).toHaveBeenCalledTimes(1);
+    expect(props.onSelectChat).not.toHaveBeenCalled();
+  });
+
+  it("offers You + Texera even before the private chat exists", async () => {
+    const user = userEvent.setup();
+    const props = renderHeader({ privateChat: null });
+    await user.click(screen.getByRole("button", { name: "general" }));
+    await user.click(screen.getByRole("button", { name: /You \+ Texera/ }));
+    expect(props.onOpenPrivate).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lists a private chat among the channels", async () => {
+    const user = userEvent.setup();
+    renderHeader({ chats: [...CHATS, PRIVATE], privateChat: PRIVATE });
+    await user.click(screen.getByRole("button", { name: "general" }));
+    // One entry for the private chat (the fixed row), one per group channel.
+    expect(screen.getAllByRole("button", { name: /You \+ Texera/ })).toHaveLength(1);
+    const menu = screen.getByRole("button", { name: /random/ }).parentElement as HTMLElement;
+    expect(within(menu).getByRole("button", { name: /general/ })).toBeInTheDocument();
+    expect(within(menu).getByRole("button", { name: /random/ })).toBeInTheDocument();
+  });
+
+  it("shows You + Texera, the subtitle and no member list when the current chat is private", () => {
+    renderHeader({ chats: [...CHATS, PRIVATE], currentChatId: "chat-p", privateChat: PRIVATE });
+    expect(screen.getByRole("button", { name: "You + Texera" })).toBeInTheDocument();
+    expect(screen.getByText("Only you can see this chat")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /members/ })).toBeNull();
+    expect(screen.queryByText("Owner")).toBeNull();
+  });
+
+  it("keeps the member count for group channels", () => {
+    renderHeader({ privateChat: PRIVATE });
+    expect(screen.getByRole("button", { name: `${MEMBERS.length} members` })).toBeInTheDocument();
+    expect(screen.queryByText("Only you can see this chat")).toBeNull();
   });
 });

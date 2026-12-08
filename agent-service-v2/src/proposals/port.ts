@@ -2,7 +2,15 @@
  * What the agent runtime needs from the proposals module (M5). Implemented by src/proposals/service.ts;
  * the agent tools and runner depend only on this interface.
  */
-import type { AutonomySettings, Command, Lock, Proposal, WorkflowContent } from "@texera-v2/protocol";
+import type {
+  AgentDraft,
+  AutonomySettings,
+  Command,
+  Lock,
+  Proposal,
+  ProposalOrigin,
+  WorkflowContent,
+} from "@texera-v2/protocol";
 
 export interface TurnHolder {
   turnId: string;
@@ -32,6 +40,20 @@ export interface DraftInput {
    * only when the workflow's settings also say edit: "auto". Absent → follow the settings.
    */
   mode?: "propose" | "auto";
+  /** Group or private chat (spec 11). Absent → group. Stored on the proposal. */
+  origin?: ProposalOrigin;
+}
+
+/**
+ * Live drafts of running agent turns (task P1). In memory only. `update` replaces the turn's draft and publishes
+ * `draft.updated` on workflow:<wid> (throttled per turn, ≤ 1 frame / 300 ms, the latest always sent); `clear` drops it
+ * and publishes `draft.cleared` (idempotent: nothing is published for an unknown turn). `list` feeds
+ * WorkflowAgentState.drafts.
+ */
+export interface DraftBoard {
+  update(draft: AgentDraft): void;
+  clear(wid: number, turnId: string): void;
+  list(wid: number): AgentDraft[];
 }
 
 export interface ProposalPort {

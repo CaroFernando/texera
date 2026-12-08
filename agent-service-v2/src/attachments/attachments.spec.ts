@@ -9,6 +9,8 @@ import { attachmentRoutes } from "./routes";
 import { imageSize, sniffMediaType } from "./sniff";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
+/** A private chat (spec 11) owned by uid 1; uid 3 has workflow access but is not its owner. */
+const PRIVATE_CHAT = "33333333-3333-4333-8333-333333333333";
 // The test user with uid 2 has no access to the chat.
 
 /** A PNG header (signature and IHDR) of the given size. */
@@ -69,8 +71,27 @@ async function setup(opts: { chatExists?: boolean } = {}) {
   const repo = createMemoryAttachmentRepo();
   const chats: Pick<ChatRepo, "getChat"> = {
     async getChat(id) {
+      if (id === PRIVATE_CHAT) {
+        return {
+          id,
+          wid: 42,
+          title: "You + Texera",
+          createdAt: new Date(),
+          archivedAt: null,
+          visibility: "private",
+          ownerUid: 1,
+        };
+      }
       if (id !== CHAT || opts.chatExists === false) return null;
-      return { id, wid: 42, title: "general", createdAt: new Date(), archivedAt: null };
+      return {
+        id,
+        wid: 42,
+        title: "general",
+        createdAt: new Date(),
+        archivedAt: null,
+        visibility: "group",
+        ownerUid: null,
+      };
     },
   } as Pick<ChatRepo, "getChat">;
   const access: AccessChecker = {
@@ -268,5 +289,29 @@ describe("attachments: serving, per-chat caps, retention", () => {
     });
     expect(await service.purgeOldAttachments()).toBe(1);
     expect(await repo.get(recent.id)).not.toBeNull();
+  });
+});
+
+describe("attachments of a private chat", () => {
+  it("lets the owner upload and read, and answers 404 to another member with access", async () => {
+    const { app, post, token, repo } = await setup();
+    const ownerUpload = await post(`/api/v2/chats/${PRIVATE_CHAT}/attachments`, pngBytes(2, 2), "image/png", token);
+    expect(ownerUpload.status).toBe(201);
+    const created = (await ownerUpload.json()) as { id: string };
+
+    const other = await tokenFor(3, "cara");
+    const denied = await post(`/api/v2/chats/${PRIVATE_CHAT}/attachments`, pngBytes(2, 2), "image/png", other);
+    expect(denied.status).toBe(404);
+    expect(((await denied.json()) as { message: string }).message).toBe("Chat not found");
+
+    const read = await app.request(`/api/v2/attachments/${created.id}`, {
+      headers: { Authorization: `Bearer ${other}` },
+    });
+    expect(read.status).toBe(404);
+    const owner = await app.request(`/api/v2/attachments/${created.id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(owner.status).toBe(200);
+    expect(await repo.get(created.id)).not.toBeNull();
   });
 });

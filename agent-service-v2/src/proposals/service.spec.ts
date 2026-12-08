@@ -1,10 +1,19 @@
-import { DEFAULT_AUTONOMY, LOCK_TTL_SECONDS, type SessionUser } from "@texera-v2/protocol";
+import {
+  DEFAULT_AUTONOMY,
+  GROUP_ORIGIN,
+  LOCK_TTL_SECONDS,
+  type ProposalOrigin,
+  type SessionUser,
+} from "@texera-v2/protocol";
 import { describe, expect, it } from "vitest";
 import { operator } from "../collab/fixtures";
 import { layoutAddedOperators } from "@texera-v2/protocol";
-import { ProposalError } from "./service";
+import { createProposalService, ProposalError } from "./service";
+import { createEventHub } from "../events/hub";
+import { createMemoryChangeStore } from "../ledger/store";
 import { TURN_LOCK_TTL_SECONDS } from "./service";
 import {
+  AGENT,
   ANA,
   ANA_TOKEN,
   annotateOp,
@@ -640,5 +649,59 @@ describe("proposal service: auto mode lays out against the current content", () 
     const applied = h.writer.calls[0].commands[0] as { position: unknown };
     expect(applied.position).toEqual(expected);
     expect(applied.position).not.toEqual(draftSpot);
+  });
+});
+
+describe("proposal service: origin and live drafts", () => {
+  const PRIVATE: ProposalOrigin = { chatVisibility: "private", ownerName: "Ana" };
+
+  it("stores the private origin of a draft on the proposal and in the DTO", async () => {
+    const h = harness();
+    const p = await h.service.createFromDraft({
+      ...draftOf(h, [setProps("a", { x: 1 })]),
+      origin: PRIVATE,
+    });
+    expect(p.origin).toEqual(PRIVATE);
+    expect((await h.repo.getProposal(p.id))?.origin).toEqual(PRIVATE);
+    const state = await h.service.state(ANA, ANA_TOKEN, WID);
+    expect(state.proposals[0].origin).toEqual(PRIVATE);
+  });
+
+  it("a draft without an origin is a group proposal", async () => {
+    const h = harness();
+    const p = await h.service.createFromDraft(draftOf(h, [setProps("a", { x: 1 })]));
+    expect(p.origin).toEqual(GROUP_ORIGIN);
+    expect((await h.repo.getProposal(p.id))?.origin).toEqual(GROUP_ORIGIN);
+  });
+
+  it("state reports the live drafts of the workflow, oldest first", async () => {
+    const h = harness();
+    const base = {
+      wid: WID,
+      chatId: CHAT_ID,
+      agent: AGENT,
+      requestedBy: { uid: ANA.uid, name: ANA.name },
+      origin: GROUP_ORIGIN,
+      commands: [],
+    };
+    h.drafts.update({ ...base, turnId: "t-late", updatedAt: "2026-12-07T10:00:05.000Z" });
+    h.drafts.update({ ...base, turnId: "t-early", updatedAt: "2026-12-07T10:00:01.000Z" });
+    h.drafts.update({ ...base, wid: 7, turnId: "t-other", updatedAt: "2026-12-07T10:00:00.000Z" });
+    const state = await h.service.state(ANA, ANA_TOKEN, WID);
+    expect(state.drafts.map(d => d.turnId)).toEqual(["t-early", "t-late"]);
+  });
+
+  it("state has no drafts when the service has no draft board", async () => {
+    const h = harness();
+    const bare = createProposalService({
+      repo: h.repo,
+      writer: { apply: async () => ({ before: {} as never, after: {} as never, errors: [] }) },
+      chat: { postSystem: async () => {}, attachRun: async () => {}, attachProposal: async () => {} },
+      hub: createEventHub(),
+      texera: h.texera.texera,
+      collabState: { rooms: new Map() } as never,
+      ledger: createMemoryChangeStore(),
+    });
+    expect((await bare.state(ANA, ANA_TOKEN, WID)).drafts).toEqual([]);
   });
 });

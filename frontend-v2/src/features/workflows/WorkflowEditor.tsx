@@ -8,7 +8,7 @@ import {
   type Point,
 } from "@texera-v2/protocol";
 import * as Y from "yjs";
-import { Boxes, Eye, History, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
+import { Boxes, Eye, EyeOff, History, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,11 +22,20 @@ import { useOperatorMetadata } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { nextDropPosition, remoteCursorsOf, remoteSelectionsOf } from "./presence";
 import { colorFor } from "@/components/ui/avatar-utils";
-import { useChatEvents, useChats, useComments, useMembers } from "@/features/chat-data";
+import {
+  groupChats,
+  privateChatOf,
+  useChatEvents,
+  useChats,
+  useComments,
+  useMembers,
+  useOpenPrivateChat,
+} from "@/features/chat-data";
 import type { CommentPin } from "@/features/canvas/flow-mapping";
 import { ChatPanel, type DraftComment } from "./ChatPanel";
 import { ProposalSlot } from "./ProposalSlot";
 import { RunSlot } from "./RunSlot";
+import { toCanvasSuggestions, useHideSuggestions } from "./suggestions";
 import { ResultsDock } from "./ResultsDock";
 import { RunToolbar } from "@/features/run-ui";
 import { VersionsPanel } from "@/features/versions";
@@ -36,7 +45,6 @@ import { useSelectedWarehouse } from "@/features/execution/use-warehouse";
 import { AgentSettingsDialog } from "@/features/agent-settings";
 import {
   locksByOperator,
-  proposalById,
   useBreakLock,
   useResolveAnnotation,
   useUpdateAgentSettings,
@@ -96,11 +104,20 @@ export function WorkflowEditor({ wid }: { wid: number }) {
 
   // ---- chat ----
   const chats = useChats(wid);
-  const activeChatId = chosenChatId ?? chats.data?.[0]?.id ?? null;
+  const teamChats = useMemo(() => groupChats(chats.data ?? []), [chats.data]);
+  const privateChat = (user && chats.data && privateChatOf(chats.data, user.uid)) || null;
+  // Team chat for comments and "Share to #…": the first one that is not archived.
+  const generalChat = teamChats.find(c => !c.archived) ?? teamChats[0] ?? null;
+  const activeChatId =
+    (chosenChatId && chats.data?.some(c => c.id === chosenChatId) ? chosenChatId : null) ?? generalChat?.id ?? null;
+  const activeIsPrivate = !!privateChat && activeChatId === privateChat.id;
+  const openPrivate = useOpenPrivateChat(wid);
   const chatIds = useMemo(() => (chats.data ?? []).map(c => c.id), [chats.data]);
   const events = useChatEvents({ wid, chatIds, activeChatId });
   const members = useMembers(wid);
-  const comments = useComments(activeChatId);
+  // Comments (C tool, pins) always live in the team chat, also while the private chat is open.
+  const commentChatId = activeIsPrivate ? (generalChat?.id ?? null) : activeChatId;
+  const comments = useComments(commentChatId);
 
   // ---- agent proposals, locks, annotations (M5) ----
   const agentState = useWorkflowAgentState(wid);
@@ -108,20 +125,29 @@ export function WorkflowEditor({ wid }: { wid: number }) {
   const resolveAnnotation = useResolveAnnotation();
   const updateSettings = useUpdateAgentSettings(wid);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [previewId, setPreviewId] = useState<string | null>(null);
-  const previewProposal = previewId && agentState.data ? proposalById(agentState.data, previewId) : undefined;
-  // Only pending proposals can be previewed; the memo keeps the commands array stable for the canvas.
-  const preview = useMemo(
-    () =>
-      previewProposal?.status === "pending"
-        ? {
-            proposalId: previewProposal.id,
-            commands: previewProposal.commands,
-            label: `proposal #${previewProposal.number}`,
-          }
-        : null,
-    [previewProposal],
+  // ---- suggestions on the canvas (P1): every pending proposal and live draft, always drawn ----
+  const meName = user ? user.name || user.email : null;
+  const suggestions = useMemo(
+    () => toCanvasSuggestions(agentState.data, meName, user?.uid),
+    [agentState.data, meName, user?.uid],
   );
+  const [hideSuggestions, setHideSuggestions] = useHideSuggestions(user?.uid ?? 0, wid);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  // Focus ends by itself when its proposal is decided (or its draft ends).
+  const focusSuggestionId = focusId && suggestions.some(s => s.id === focusId) ? focusId : null;
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+  /** Click on a ghost / diff: open the chat that holds the suggestion and scroll to its card. */
+  const openSuggestion = (id: string) => {
+    const p = agentState.data?.proposals.find(x => x.id === id);
+    const d = agentState.data?.drafts?.find(x => x.turnId === id);
+    const chatId = p?.chatId ?? d?.chatId;
+    // Someone else's private chat is not listed: the ghost's label says where it comes from.
+    if (!chatId || !chats.data?.some(c => c.id === chatId)) return;
+    setChosenChatId(chatId);
+    setDraftComment(null);
+    setThreadRootId(null);
+    setFocusMessageId(p?.messageId ?? null);
+  };
   const locks = useMemo(() => (agentState.data ? locksByOperator(agentState.data) : undefined), [agentState.data]);
   const canWrite = agentState.data?.canWrite ?? false;
 
@@ -286,8 +312,11 @@ export function WorkflowEditor({ wid }: { wid: number }) {
                 state={agentState.data}
                 operatorName={operatorLabel}
                 typeName={type => typeLabels[type]}
-                previewId={preview?.proposalId ?? null}
-                onPreview={setPreviewId}
+                previewId={focusSuggestionId}
+                onPreview={id => {
+                  setFocusId(id);
+                  if (id) setHideSuggestions(false);
+                }}
                 onHoverOperators={setHighlighted}
                 meUid={user.uid}
                 meIsOwner={(members.data ?? []).some(m => m.uid === user.uid && m.access === "OWNER")}
@@ -296,6 +325,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             chats={chats.data}
             activeChatId={activeChatId}
             onSelectChat={id => {
+              setFocusMessageId(null);
               setChosenChatId(id);
               setThreadRootId(null);
               setDraftComment(null);
@@ -313,6 +343,8 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             onOpenThread={id => {
               setDraftComment(null);
               setThreadRootId(id);
+              // Back from a thread ends a pending focus, so the channel doesn't re-open the thread.
+              if (id === null) setFocusMessageId(null);
             }}
             draftComment={draftComment}
             onDraftCommentDone={rootId => {
@@ -321,6 +353,19 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             }}
             typing={events.typing}
             sendTyping={events.sendTyping}
+            privateChat={privateChat}
+            onOpenPrivate={() =>
+              openPrivate.mutate(undefined, {
+                onSuccess: c => {
+                  setChosenChatId(c.id);
+                  setThreadRootId(null);
+                  setDraftComment(null);
+                },
+              })
+            }
+            shareTarget={generalChat && !generalChat.archived ? generalChat : null}
+            focusMessageId={focusMessageId}
+            onFocusDone={() => setFocusMessageId(null)}
           />
         ) : (
           <div className="grid h-full place-items-center">
@@ -370,16 +415,26 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           onOpenPin={id => {
             const pin = pins[id];
             if (pin) {
+              if (activeIsPrivate && generalChat) setChosenChatId(generalChat.id);
               setDraftComment(null);
               setThreadRootId(pin.latestRootId);
             }
           }}
-          preview={preview}
+          suggestions={previewDoc ? undefined : suggestions}
+          hideSuggestions={hideSuggestions}
+          focusSuggestionId={focusSuggestionId}
+          onExitFocus={() => setFocusId(null)}
+          onOpenSuggestion={openSuggestion}
           locks={locks}
           annotations={agentState.data?.annotations}
           onResolveAnnotation={canWrite ? id => resolveAnnotation.mutate(id) : undefined}
           onOpenAnnotationMessage={a => {
             if (!a.messageId) return;
+            // The note's chat may be another channel, or someone else's private chat (then it can't be opened).
+            if (a.chatId && a.chatId !== activeChatId) {
+              if (!chats.data?.some(c => c.id === a.chatId)) return;
+              setChosenChatId(a.chatId);
+            }
             setDraftComment(null);
             setThreadRootId(a.messageId);
           }}
@@ -387,6 +442,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           onComment={id => {
             setTool("select");
             if (!id) return;
+            if (activeIsPrivate && generalChat) setChosenChatId(generalChat.id);
             setThreadRootId(null);
             setDraftComment({ operatorId: id, label: operatorLabel(id) ?? id });
           }}
@@ -397,6 +453,12 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           onTool={setTool}
           catalogOpen={catalogOpen}
           onToggleCatalog={() => setCatalogOpen(o => !o)}
+          suggestionCount={suggestions.length}
+          hideSuggestions={hideSuggestions}
+          onToggleSuggestions={() => {
+            setHideSuggestions(!hideSuggestions);
+            setFocusId(null);
+          }}
           bottom={resultsOpen ? 296 : 48}
         />
 
@@ -594,12 +656,19 @@ function CanvasToolbar({
   onTool,
   catalogOpen,
   onToggleCatalog,
+  suggestionCount,
+  hideSuggestions,
+  onToggleSuggestions,
   bottom,
 }: {
   tool: "select" | "comment";
   onTool(t: "select" | "comment"): void;
   catalogOpen: boolean;
   onToggleCatalog(): void;
+  /** Pending proposals + live drafts on the canvas. */
+  suggestionCount: number;
+  hideSuggestions: boolean;
+  onToggleSuggestions(): void;
   /** Distance from the bottom edge, so the results drawer never covers the tools. */
   bottom: number;
 }) {
@@ -622,6 +691,21 @@ function CanvasToolbar({
       <span className="mx-1 h-5 w-px bg-line" />
       <button type="button" className={btn(catalogOpen)} onClick={onToggleCatalog} title="Operators">
         <Boxes size={14} /> Operators
+      </button>
+      <button
+        type="button"
+        className={btn(false)}
+        onClick={onToggleSuggestions}
+        aria-pressed={hideSuggestions}
+        title={hideSuggestions ? "Show Texera's suggestions on the canvas" : "Hide Texera's suggestions (only for you)"}
+      >
+        {hideSuggestions ? <EyeOff size={14} /> : <Sparkles size={14} className="text-agent" />}
+        {hideSuggestions ? "Suggestions hidden" : "Suggestions"}
+        {suggestionCount > 0 && (
+          <span className="rounded-full bg-agent/15 px-1.5 text-[10.5px] font-semibold text-agent">
+            {suggestionCount}
+          </span>
+        )}
       </button>
       {tool === "comment" && (
         <span className="px-2 text-[11.5px] text-ink-3">Click an operator to comment · Esc to cancel</span>

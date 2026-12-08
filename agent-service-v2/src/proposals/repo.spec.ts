@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_AUTONOMY, type Command } from "@texera-v2/protocol";
-import { createMemoryProposalRepo, type NewProposal } from "./repo";
+import { DEFAULT_AUTONOMY, GROUP_ORIGIN, type Command, type ProposalOrigin } from "@texera-v2/protocol";
+import { createMemoryProposalRepo, toProposal, type NewProposal } from "./repo";
 
 const T0 = new Date("2026-12-07T10:00:00.000Z");
 const later = (seconds: number) => new Date(T0.getTime() + seconds * 1000);
@@ -22,6 +22,7 @@ function newProposal(overrides: Partial<NewProposal> = {}): NewProposal {
     draftContent: null,
     mode: "propose",
     status: "pending",
+    origin: GROUP_ORIGIN,
     createdAt: T0,
     ...overrides,
   };
@@ -81,6 +82,55 @@ describe("proposal repo: proposals", () => {
     await repo.insertProposal(newProposal({ wid: 7 }));
     await repo.updateProposal(a.id, { status: "stale" });
     expect((await repo.listPending(42)).map(p => p.id)).toEqual([b.id]);
+  });
+});
+
+describe("proposal repo: origin", () => {
+  const PRIVATE: ProposalOrigin = { chatVisibility: "private", ownerName: "Ben" };
+
+  it("keeps the origin of a private proposal", async () => {
+    const repo = createMemoryProposalRepo();
+    const p = await repo.insertProposal(newProposal({ origin: PRIVATE }));
+    expect(p.origin).toEqual(PRIVATE);
+    expect((await repo.getProposal(p.id))?.origin).toEqual(PRIVATE);
+    expect((await repo.listPending(42))[0].origin).toEqual(PRIVATE);
+  });
+
+  it("a group proposal carries the group origin", async () => {
+    const repo = createMemoryProposalRepo();
+    const p = await repo.insertProposal(newProposal());
+    expect(p.origin).toEqual(GROUP_ORIGIN);
+  });
+
+  it("a legacy row with a null origin maps to the group origin", () => {
+    const row = {
+      id: "00000000-0000-4000-8000-000000000001",
+      wid: 42,
+      number: 1,
+      chatId: CHAT,
+      messageId: null,
+      turnId: TURN,
+      agentHandle: "texera",
+      agentName: "Texera",
+      requestedByUid: 1,
+      requestedByName: "Ana",
+      title: "t",
+      commands: [],
+      baseRevisions: {},
+      draftContent: null,
+      revertCommands: null,
+      appliedRevisions: null,
+      status: "pending",
+      mode: "propose",
+      conflicts: [],
+      origin: null,
+      decidedByUid: null,
+      decidedByName: null,
+      decidedAt: null,
+      createdAt: T0,
+    } as unknown as Parameters<typeof toProposal>[0];
+    expect(toProposal(row).origin).toEqual(GROUP_ORIGIN);
+    expect(toProposal({ ...row, origin: PRIVATE }).origin).toEqual(PRIVATE);
   });
 });
 

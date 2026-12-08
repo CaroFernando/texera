@@ -26,7 +26,7 @@ import {
 } from "@xyflow/react";
 import type * as Y from "yjs";
 import { MousePointer2 } from "lucide-react";
-import { addLink, moveElement, newLink, type Annotation, type Command, type Point } from "@texera-v2/protocol";
+import { addLink, moveElement, newLink, type Annotation, type OperatorLink, type Point } from "@texera-v2/protocol";
 import { OperatorNode } from "./OperatorNode";
 import { PreviewEdge } from "./PreviewEdge";
 import {
@@ -38,7 +38,13 @@ import {
   type OperatorFlowNode,
   type RemoteSelection,
 } from "./flow-mapping";
-import { buildPreview, graphToContent, toPreviewEdge, type PreviewPlan } from "./preview-mapping";
+import {
+  buildSuggestions,
+  graphToContent,
+  toPreviewEdge,
+  type CanvasSuggestion,
+  type SuggestionPlan,
+} from "./preview-mapping";
 import { runEdgeProps, toRunBadge, type RunStats } from "./run-stats";
 import { deleteSelection, linkLockedBy } from "./graph-edits";
 import { useUndo } from "./use-undo";
@@ -58,6 +64,8 @@ const NO_REMOTE_SELECTIONS: Record<string, RemoteSelection[]> = {};
 const NO_CURSORS: RemoteCursor[] = [];
 const NO_SELECTED = new Set<string>();
 const NO_LOCKS: Record<string, { holderLabel: string }> = {};
+const NO_SUGGESTIONS: CanvasSuggestion[] = [];
+const FOCUS_DIM_OPACITY = 0.25;
 
 export interface RemoteCursor {
   id: string;
@@ -94,10 +102,18 @@ export interface WorkflowCanvasProps {
   commentMode?: boolean;
   onComment?: (operatorId: string | null) => void;
   /**
-   * Proposal preview: drawn on top of the live graph (ghosts, changed and removed items). Never written
-   * to the doc. `commands` are the proposal's commands; `label` is shown in the preview badge.
+   * Pending proposals and live drafts, drawn on top of the live graph (ghosts, inline diffs, removed items).
+   * Never written to the doc. Each is applied to the live graph on its own.
    */
-  preview?: { proposalId: string; commands: Command[]; label?: string } | null;
+  suggestions?: CanvasSuggestion[];
+  /** Draw no suggestions (locks and annotations are still drawn). */
+  hideSuggestions?: boolean;
+  /** Focus mode: fit the view to this suggestion's items and dim the rest. */
+  focusSuggestionId?: string | null;
+  /** Esc, or a click on the empty pane, while focused. */
+  onExitFocus?: () => void;
+  /** Click on a ghost operator or edge, or on an inline diff. */
+  onOpenSuggestion?: (suggestionId: string) => void;
   /** Operators locked by an agent proposal or turn, keyed by operator id. */
   locks?: Record<string, { holderLabel: string }>;
   /** Draft and active annotations; resolved ones are not drawn. */
@@ -140,7 +156,11 @@ function CanvasInner({
   onOpenPin,
   commentMode = false,
   onComment,
-  preview = null,
+  suggestions = NO_SUGGESTIONS,
+  hideSuggestions = false,
+  focusSuggestionId = null,
+  onExitFocus,
+  onOpenSuggestion,
   locks = NO_LOCKS,
   annotations,
   onOpenAnnotationMessage,
@@ -153,13 +173,36 @@ function CanvasInner({
   const lockedIds = useMemo(() => new Set(Object.keys(locks)), [locks]);
   // useUndo skips undo/redo steps that would change a locked operator (they stay on the stack).
   const { undo, redo } = useUndo(doc, origin, lockedIds);
-  const { screenToFlowPosition } = useReactFlow();
-  const previewCommands = preview?.commands ?? null;
+  const { screenToFlowPosition, fitView } = useReactFlow();
   const annotationsByOp = useMemo(() => annotationsByOperator(annotations), [annotations]);
-  const plan = useMemo<PreviewPlan | null>(
-    () => (previewCommands ? buildPreview(graphToContent(graph), previewCommands) : null),
-    [graph, previewCommands],
+  const plan = useMemo<SuggestionPlan | null>(
+    () => (hideSuggestions ? null : buildSuggestions(graphToContent(graph), suggestions)),
+    [graph, suggestions, hideSuggestions],
   );
+
+  // Focus mode applies only while the focused suggestion is drawn.
+  const focusTouched = focusSuggestionId && plan ? plan.touched[focusSuggestionId] : undefined;
+  const focusing = focusTouched !== undefined;
+  const focusOpIds = useMemo(() => new Set(focusTouched?.operatorIds ?? []), [focusTouched]);
+  const focusLinkIds = useMemo(() => new Set(focusTouched?.linkIds ?? []), [focusTouched]);
+  const focusOpIdsRef = useRef<string[]>([]);
+  useEffect(() => {
+    focusOpIdsRef.current = focusTouched ? [...focusTouched.operatorIds] : [];
+  }, [focusTouched]);
+  useEffect(() => {
+    if (!focusSuggestionId) return;
+    const ids = focusOpIdsRef.current;
+    if (ids.length === 0) return;
+    void fitView({ nodes: ids.map(id => ({ id })), duration: 300, padding: 0.3, maxZoom: MAX_ZOOM });
+  }, [focusSuggestionId, fitView]);
+  useEffect(() => {
+    if (!focusing || !onExitFocus) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onExitFocus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [focusing, onExitFocus]);
 
   // Positions while a node is being dragged (wins over the doc until the drag ends).
   const [dragPositions, setDragPositions] = useState<Record<string, Point>>({});
@@ -178,40 +221,60 @@ function CanvasInner({
   const highlightedSet = useMemo(() => new Set(highlighted ?? []), [highlighted]);
 
   const nodes = useMemo<OperatorFlowNode[]>(() => {
-    const live = toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => ({
-      ...n,
-      data: {
-        ...n.data,
-        highlighted: highlightedSet.has(n.id),
-        pin: pins?.[n.id],
-        onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
-        lock: locks[n.id],
-        annotations: annotationsByOp[n.id],
-        onOpenAnnotationMessage,
-        onResolveAnnotation,
-        preview: plan?.operators[n.id],
-        run: runStats?.[n.id] ? toRunBadge(runStats[n.id]) : undefined,
-        runInFlight,
-        onRunToOperator: onRunToOperator ? () => onRunToOperator(n.id) : undefined,
-      },
-      position: dragPositions[n.id] ?? n.position,
-      measured: measured[n.id],
-      draggable: !readOnly && !commentMode,
-    }));
+    const live = toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => {
+      const item = plan?.operators[n.id];
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          highlighted: highlightedSet.has(n.id),
+          pin: pins?.[n.id],
+          onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
+          lock: locks[n.id],
+          annotations: annotationsByOp[n.id],
+          onOpenAnnotationMessage,
+          onResolveAnnotation,
+          suggestion: item,
+          onOpenSuggestion: item && onOpenSuggestion ? () => onOpenSuggestion(item.suggestionId) : undefined,
+          dimmed: focusing && !focusOpIds.has(n.id),
+          run: runStats?.[n.id] ? toRunBadge(runStats[n.id]) : undefined,
+          runInFlight,
+          onRunToOperator: onRunToOperator ? () => onRunToOperator(n.id) : undefined,
+        },
+        position: dragPositions[n.id] ?? n.position,
+        measured: measured[n.id],
+        draggable: !readOnly && !commentMode,
+      };
+    });
     if (!plan || plan.ghostOperators.length === 0) return live;
-    // Ghosts: operators the proposal adds. They are display-only.
+    // Ghosts: operators a suggestion adds. Display-only; a click opens the suggestion.
     const ghosts = toFlowNodes(
-      { operators: plan.ghostOperators, links: [], positions: plan.content.operatorPositions },
+      {
+        operators: plan.ghostOperators.map(g => g.operator),
+        links: [],
+        positions: Object.fromEntries(plan.ghostOperators.map(g => [g.operator.operatorID, g.position])),
+      },
       { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels },
-    ).map(n => ({
-      ...n,
-      selected: false,
-      selectable: false,
-      draggable: false,
-      connectable: false,
-      deletable: false,
-      data: { ...n.data, ghost: true, preview: plan.operators[n.id] },
-    }));
+    ).map(n => {
+      const item = plan.operators[n.id];
+      return {
+        ...n,
+        // Controlled React Flow keeps a node hidden (and out of fitView) until its measured size is passed back.
+        measured: measured[n.id],
+        selected: false,
+        selectable: false,
+        draggable: false,
+        connectable: false,
+        deletable: false,
+        data: {
+          ...n.data,
+          ghost: true,
+          suggestion: item,
+          onOpenSuggestion: item && onOpenSuggestion ? () => onOpenSuggestion(item.suggestionId) : undefined,
+          dimmed: focusing && !focusOpIds.has(n.id),
+        },
+      };
+    });
     return [...live, ...ghosts];
   }, [
     graph,
@@ -230,6 +293,9 @@ function CanvasInner({
     onOpenAnnotationMessage,
     onResolveAnnotation,
     plan,
+    focusing,
+    focusOpIds,
+    onOpenSuggestion,
     runStats,
     runInFlight,
     onRunToOperator,
@@ -243,14 +309,18 @@ function CanvasInner({
         selected: selectedEdges.includes(e.id),
         // Link label and dashes: see runEdgeProps.
         ...runEdgeProps(runStats?.[e.source], runInFlight),
+        style: focusing && !focusLinkIds.has(e.id) ? { opacity: FOCUS_DIM_OPACITY } : undefined,
       }));
     if (!plan) return live;
-    const removed = graph.links
-      .filter(l => plan.links[l.linkID]?.kind === "removed")
-      .map(l => toPreviewEdge(l, plan.links[l.linkID]));
-    const added = plan.ghostLinks.map(l => toPreviewEdge(l, plan.links[l.linkID]));
+    const edgeFor = (link: OperatorLink) =>
+      toPreviewEdge(link, plan.links[link.linkID], {
+        dimmed: focusing && !focusLinkIds.has(link.linkID),
+        onOpen: onOpenSuggestion ? () => onOpenSuggestion(plan.links[link.linkID].suggestionId) : undefined,
+      });
+    const removed = graph.links.filter(l => plan.links[l.linkID]?.kind === "removed").map(edgeFor);
+    const added = plan.ghostLinks.map(edgeFor);
     return [...live, ...removed, ...added];
-  }, [graph, selectedEdges, plan, runStats, runInFlight]);
+  }, [graph, selectedEdges, plan, runStats, runInFlight, focusing, focusLinkIds, onOpenSuggestion]);
 
   const onNodesChange = useCallback<OnNodesChange<OperatorFlowNode>>((changes: NodeChangeset<OperatorFlowNode>) => {
     const list = changes.toArray();
@@ -435,7 +505,6 @@ function CanvasInner({
   return (
     <div
       className="relative h-full w-full"
-      data-proposal-id={preview?.proposalId}
       onMouseMove={onWrapperMouseMove}
       onMouseLeave={onWrapperMouseLeave}
       onDragOver={onDragOver}
@@ -455,7 +524,7 @@ function CanvasInner({
         deleteKeyCode={null}
         nodesDraggable={!readOnly && !commentMode}
         onNodeClick={commentMode ? (_e, node) => onComment?.(node.id) : undefined}
-        onPaneClick={commentMode ? () => onComment?.(null) : undefined}
+        onPaneClick={commentMode ? () => onComment?.(null) : focusing ? () => onExitFocus?.() : undefined}
         nodesConnectable={!readOnly}
         elementsSelectable
         fitView
@@ -483,14 +552,6 @@ function CanvasInner({
           ))}
         </ViewportPortal>
       </ReactFlow>
-      {plan ? (
-        <div
-          role="status"
-          className="pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-agent bg-surface px-3 py-1 text-[12px] font-medium whitespace-nowrap text-agent shadow-sm"
-        >
-          {preview?.label ? `Preview · ${preview.label}` : "Preview"}
-        </div>
-      ) : null}
     </div>
   );
 }

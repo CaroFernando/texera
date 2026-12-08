@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useMemo, useRef, type ReactNode, type UIEven
 import type { Message, Part } from "@texera-v2/protocol";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useFocusFlash } from "./focus-message";
 import { groupMessages } from "./format";
 import { MessageItem } from "./MessageItem";
 import type { OperatorHandlers } from "./Parts";
@@ -22,6 +23,17 @@ export interface MessageListProps extends OperatorHandlers {
   onLoadOlder?: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
+  /** Done agent replies: offers "Share to #channel" (see MessageItem.onShare). */
+  onShare?: (messageId: string) => void;
+  /** Channel name in the share label. Default "general". */
+  shareTargetName?: string;
+  /** Ids of replies already shared; they show "Shared". */
+  sharedIds?: ReadonlySet<string>;
+  /** Scroll to this message (centered) and highlight it; then onFocusDone is called. */
+  focusMessageId?: string | null;
+  onFocusDone?: () => void;
+  /** Shown instead of the default line when the list has no messages (e.g. the private chat intro). */
+  emptyState?: ReactNode;
 }
 
 export function DaySeparator({ label }: { label: string }) {
@@ -51,8 +63,15 @@ export function MessageList({
   onLoadOlder,
   hasOlder = false,
   loadingOlder = false,
+  onShare,
+  shareTargetName,
+  sharedIds,
+  focusMessageId = null,
+  onFocusDone,
+  emptyState,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const flashId = useFocusFlash(scrollRef, focusMessageId, onFocusDone, messages);
   const nearBottom = useRef(true);
   const lastMessageId = messages[messages.length - 1]?.id;
   const lastSeenId = useRef<string | undefined>(undefined);
@@ -92,9 +111,10 @@ export function MessageList({
           </Button>
         </div>
       )}
-      {messages.length === 0 && (
-        <p className="px-4 py-10 text-center text-[13px] text-ink-3">No messages yet. Say hello to the team.</p>
-      )}
+      {messages.length === 0 &&
+        (emptyState ?? (
+          <p className="px-4 py-10 text-center text-[13px] text-ink-3">No messages yet. Say hello to the team.</p>
+        ))}
       {items.map(({ message, compact, dayBreak }) => (
         <Fragment key={message.id}>
           {dayBreak && <DaySeparator label={dayBreak} />}
@@ -112,6 +132,10 @@ export function MessageList({
             onStopAgent={onStopAgent}
             renderProposal={renderProposal}
             renderRun={renderRun}
+            onShare={onShare}
+            shareTargetName={shareTargetName}
+            shared={sharedIds?.has(message.id)}
+            flashing={flashId === message.id}
           />
         </Fragment>
       ))}

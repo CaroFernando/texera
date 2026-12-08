@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
-import { chatTopic, ErrorBodySchema, workflowTopic, type Message, type ServerFrame } from "@texera-v2/protocol";
+import {
+  chatTopic,
+  ErrorBodySchema,
+  workflowTopic,
+  type Message,
+  type Part,
+  type ServerFrame,
+} from "@texera-v2/protocol";
 import type { HubClient } from "../events/hub";
 import { TexeraError } from "../texera/client";
 import { chatRoutes } from "./routes";
@@ -54,11 +61,17 @@ function collector() {
 }
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const text = (t: string) => [{ type: "text", text: t }];
+const text = (t: string): Part[] => [{ type: "text", text: t }];
 
-async function generalChat(s: ReturnType<typeof setup>, who: TestUser) {
+/** The group chat "general" of workflow 7 (the caller's private chat is listed too, so it is picked out). */
+async function generalChat(s: Pick<ReturnType<typeof setup>, "req">, who: TestUser) {
   const res = await s.req("GET", "/api/v2/chats?wid=7", who);
-  return ((await res.json()) as { id: string; title: string }[])[0];
+  const chats = (await res.json()) as { id: string; title: string; visibility: string }[];
+  return chats.find(c => c.visibility === "group")!;
+}
+
+async function generalChatId(s: Pick<ReturnType<typeof setup>, "req">, who: TestUser) {
+  return (await generalChat(s, who)).id;
 }
 
 describe("auth and access", () => {
@@ -543,14 +556,17 @@ describe("members", () => {
 
 describe("agent turns over HTTP", () => {
   function agentSetup() {
-    const turns = new Map<string, { wid: number; finished: boolean }>();
-    const mentions: { trigger: Message; wid: number }[] = [];
+    const turns = new Map<string, { wid: number; chatId: string; finished: boolean }>();
+    const mentions: { trigger: Message; wid: number; privateOwner: { uid: number; name: string } | null }[] = [];
     const t = createTestChat({
       workflows: { 7: { owner: "alice" }, 8: { owner: "carol" } },
       grants: { 1: [7], 3: [8] },
       agent: {
-        onMention: ({ trigger, wid }) => void mentions.push({ trigger, wid }),
-        turnWid: async turnId => turns.get(turnId)?.wid ?? null,
+        onMention: ({ trigger, wid, privateOwner }) => void mentions.push({ trigger, wid, privateOwner }),
+        turnChat: async turnId => {
+          const turn = turns.get(turnId);
+          return turn ? { wid: turn.wid, chatId: turn.chatId } : null;
+        },
         cancel: async turnId => {
           const turn = turns.get(turnId);
           if (!turn) return "unknown";
@@ -580,7 +596,8 @@ describe("agent turns over HTTP", () => {
     const s = agentSetup();
     const alice = await makeUser(1, "alice");
     const turnId = uuid(900);
-    s.turns.set(turnId, { wid: 7, finished: false });
+    const chatId = await generalChatId(s, alice);
+    s.turns.set(turnId, { wid: 7, chatId, finished: false });
 
     const first = await s.req("POST", `/api/v2/turns/${turnId}/cancel`, alice);
     expect(first.status).toBe(202);
@@ -594,9 +611,10 @@ describe("agent turns over HTTP", () => {
 
   it("cancelling needs access to the turn's workflow", async () => {
     const s = agentSetup();
+    const alice = await makeUser(1, "alice");
     const carol = await makeUser(3, "carol");
     const turnId = uuid(902);
-    s.turns.set(turnId, { wid: 7, finished: false });
+    s.turns.set(turnId, { wid: 7, chatId: await generalChatId(s, alice), finished: false });
     expect((await s.req("POST", `/api/v2/turns/${turnId}/cancel`, carol)).status).toBe(403);
     expect(s.turns.get(turnId)?.finished).toBe(false);
   });
@@ -628,6 +646,7 @@ describe("agent turns over HTTP", () => {
     expect(s.mentions).toHaveLength(1);
     expect(s.mentions[0].wid).toBe(7);
     expect(s.mentions[0].trigger.author).toEqual({ kind: "user", uid: 1, name: "alice" });
+    expect(s.mentions[0].privateOwner).toBeNull();
   });
 
   it("users cannot edit or delete agent messages", async () => {
@@ -648,5 +667,398 @@ describe("agent turns over HTTP", () => {
     });
     expect(edit.status).toBe(403);
     expect((await s.req("DELETE", `/api/v2/messages/${reply.id}`, alice)).status).toBe(403);
+  });
+});
+
+describe("private chats", () => {
+  /** Opens (or re-opens) the caller's private chat on workflow 7. */
+  async function openPrivate(s: ReturnType<typeof setup>, who: TestUser) {
+    const res = await s.req("POST", "/api/v2/chats/private", who, { wid: 7 });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { id: string; title: string; visibility: string; ownerUid: number | null };
+  }
+
+  /** Posts a plain user message into a chat as `who`; returns the message id. */
+  async function say(s: ReturnType<typeof setup>, who: TestUser, chatId: string, body = "hello") {
+    const res = await s.req("POST", `/api/v2/chats/${chatId}/messages`, who, {
+      clientMessageId: crypto.randomUUID(),
+      parts: text(body),
+    });
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { id: string }).id;
+  }
+
+  /** An agent reply in a chat, written by the agent runtime port. */
+  async function agentReply(
+    s: ReturnType<typeof setup>,
+    chatId: string,
+    opts: { status?: "done" | "streaming"; parts?: Part[]; proposalId?: string; runId?: string } = {},
+  ) {
+    return s.service.agent.createReply({
+      chatId,
+      threadRootId: null,
+      parts: opts.parts ?? text("Here is the answer"),
+      agentMeta: {
+        turnId: crypto.randomUUID(),
+        status: opts.status ?? "done",
+        steps: [],
+        ...(opts.proposalId ? { proposalId: opts.proposalId } : {}),
+        ...(opts.runId ? { runId: opts.runId } : {}),
+      },
+    });
+  }
+
+  it("opens the caller's private chat once, with the You + Texera title and the owner set", async () => {
+    const s = setup();
+    const u = await users();
+    const first = await openPrivate(s, u.alice);
+    expect(first).toMatchObject({ title: "You + Texera", visibility: "private", ownerUid: 1 });
+    expect((await openPrivate(s, u.alice)).id).toBe(first.id);
+  });
+
+  it("does not announce a private chat on the workflow topic", async () => {
+    const s = setup();
+    const u = await users();
+    const watcher = collector();
+    s.hub.subscribe(workflowTopic(7), watcher.client);
+    const chat = await openPrivate(s, u.alice);
+    await say(s, u.alice, chat.id);
+    expect(watcher.frames).toEqual([]);
+  });
+
+  it("lists the group chats and only the caller's own private chat", async () => {
+    const s = setup();
+    const u = await users();
+    const general = await generalChat(s, u.alice);
+    const mine = await openPrivate(s, u.alice);
+    await openPrivate(s, u.bob);
+
+    const alice = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as { id: string }[];
+    expect(alice.map(c => c.id)).toEqual([general.id, mine.id]);
+    const bob = (await (await s.req("GET", "/api/v2/chats?wid=7", u.bob)).json()) as { id: string; ownerUid: number }[];
+    expect(bob.map(c => c.id)).not.toContain(mine.id);
+    expect(bob.every(c => c.id === general.id || c.ownerUid === 2)).toBe(true);
+  });
+
+  it("still creates general on first use when the only chat so far is a private one", async () => {
+    const s = setup();
+    const u = await users();
+    const mine = await openPrivate(s, u.alice);
+    const list = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as { title: string; id: string }[];
+    // Oldest first: the private chat was created before general.
+    expect(list.map(c => c.title)).toEqual(["You + Texera", "general"]);
+    expect(list.find(c => c.title === "You + Texera")?.id).toBe(mine.id);
+  });
+
+  it("does not show a private chat to others and reports visibility and owner on every chat", async () => {
+    const s = setup();
+    const u = await users();
+    const mine = await openPrivate(s, u.alice);
+    const bob = (await (await s.req("GET", "/api/v2/chats?wid=7", u.bob)).json()) as { id: string }[];
+    expect(bob.find(c => c.id === mine.id)).toBeUndefined();
+    const general = await generalChat(s, u.bob);
+    expect(general).toMatchObject({ visibility: "group", ownerUid: null });
+  });
+
+  it("answers 404 to every other user on every route that takes the chat or its messages", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    const messageId = await say(s, u.alice, chat.id, "secret");
+    const root = await say(s, u.alice, chat.id, "root");
+    const path = `/api/v2/chats/${chat.id}`;
+    // Bob has access to workflow 7 but is not the owner: 404. Carol has no access to workflow 7 at all: 403.
+    for (const [who, status] of [
+      [u.bob, 404],
+      [u.carol, 403],
+    ] as const) {
+      expect((await s.req("GET", `${path}/messages`, who)).status).toBe(status);
+      expect((await s.req("GET", `${path}/comments`, who)).status).toBe(status);
+      expect(
+        (await s.req("POST", `${path}/messages`, who, { clientMessageId: uuid(40), parts: text("hi") })).status,
+      ).toBe(status);
+      expect((await s.req("POST", `${path}/read`, who)).status).toBe(status);
+      expect((await s.req("PATCH", path, who, { title: "x" })).status).toBe(status);
+      expect((await s.req("PATCH", path, who, { archived: true })).status).toBe(status);
+      expect((await s.req("GET", `/api/v2/messages/${messageId}/thread`, who)).status).toBe(status);
+      expect((await s.req("PATCH", `/api/v2/messages/${messageId}`, who, { parts: text("x") })).status).toBe(status);
+      expect((await s.req("DELETE", `/api/v2/messages/${messageId}`, who)).status).toBe(status);
+      expect((await s.req("POST", `/api/v2/messages/${messageId}/reactions`, who, { emoji: ":+1:" })).status).toBe(
+        status,
+      );
+      expect(
+        (
+          await s.req("POST", `/api/v2/messages/${root}/share`, who, {
+            targetChatId: (await generalChat(s, u.alice)).id,
+          })
+        ).status,
+      ).toBe(status);
+    }
+    // The owner still gets everything.
+    expect((await s.req("GET", `${path}/messages`, u.alice)).status).toBe(200);
+    expect((await s.req("GET", `/api/v2/messages/${messageId}/thread`, u.alice)).status).toBe(200);
+  });
+
+  it("keeps a workflow member who is not the owner out even when they have access to the workflow", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    // Bob has access to workflow 7 (WRITE share) but is not the owner.
+    expect((await s.req("GET", `/api/v2/chats/${chat.id}/messages`, u.bob)).status).toBe(404);
+  });
+
+  it("refuses rename and archive of a private chat (403) for its owner", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { title: "mine" })).status).toBe(403);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: true })).status).toBe(403);
+  });
+
+  it("refuses an anchored comment in a private chat (400)", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    const res = await s.req("POST", `/api/v2/chats/${chat.id}/messages`, u.alice, {
+      clientMessageId: uuid(41),
+      parts: text("why this operator?"),
+      anchor: { operatorId: "op-1", label: "Scan" },
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("starts an agent turn for every owner message in a private chat, mention or not, with the owner as privateOwner", async () => {
+    const seen: { privateOwner: { uid: number; name: string } | null; chatId: string }[] = [];
+    const t = createTestChat({
+      workflows: { 7: { owner: "alice", shares: [{ email: "bob@example.com", name: "bob", privilege: "WRITE" }] } },
+      grants: { 1: [7], 2: [7] },
+      agent: {
+        onMention: ({ privateOwner, chatId }) => void seen.push({ privateOwner, chatId }),
+        turnChat: async () => null,
+        cancel: async () => "unknown",
+      },
+    });
+    const app = new Hono();
+    app.route("/", chatRoutes(t.chat));
+    const alice = await makeUser(1, "alice");
+    const post = (who: TestUser, chatId: string, parts: unknown[]) =>
+      app.request(`/api/v2/chats/${chatId}/messages`, {
+        method: "POST",
+        headers: { ...auth(who.token), "Content-Type": "application/json" },
+        body: JSON.stringify({ clientMessageId: crypto.randomUUID(), parts }),
+      });
+    const priv = await app.request("/api/v2/chats/private", {
+      method: "POST",
+      headers: { ...auth(alice.token), "Content-Type": "application/json" },
+      body: JSON.stringify({ wid: 7 }),
+    });
+    const { id: privateId } = (await priv.json()) as { id: string };
+    const general = (await t.service.listChats(alice.user, alice.token, 7)).find(c => c.visibility === "group")!;
+
+    expect((await post(alice, privateId, text("what does the filter do?"))).status).toBe(201);
+    expect(seen).toEqual([{ privateOwner: { uid: 1, name: "alice" }, chatId: privateId }]);
+
+    // A group message without a mention does not start a turn; with one it does, with no privateOwner.
+    expect((await post(alice, general.id, text("no agent here"))).status).toBe(201);
+    expect(seen).toHaveLength(1);
+    const mention = { type: "mention", target: { kind: "agent", handle: "texera", name: "Texera" } };
+    expect((await post(alice, general.id, [mention])).status).toBe(201);
+    expect(seen[1]).toEqual({ privateOwner: null, chatId: general.id });
+  });
+
+  it("refuses to post into a private chat of someone else (404), so no turn starts", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    const res = await s.req("POST", `/api/v2/chats/${chat.id}/messages`, u.bob, {
+      clientMessageId: uuid(42),
+      parts: text("can I join?"),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it("lets only the owner stop a turn of the private chat (404 for others)", async () => {
+    const turnId = uuid(910);
+    // The turn belongs to the private chat once it is opened (the id is known only after the first open).
+    let privateChatId = "";
+    const t = createTestChat({
+      workflows: { 7: { owner: "alice", shares: [{ email: "bob@example.com", name: "bob", privilege: "WRITE" }] } },
+      grants: { 1: [7], 2: [7] },
+      agent: {
+        onMention: () => {},
+        turnChat: async id => (id === turnId ? { wid: 7, chatId: privateChatId } : null),
+        cancel: async () => "cancelled",
+      },
+    });
+    const app = new Hono();
+    app.route("/", chatRoutes(t.chat));
+    const alice = await makeUser(1, "alice");
+    const bob = await makeUser(2, "bob");
+    const opened = await app.request("/api/v2/chats/private", {
+      method: "POST",
+      headers: { ...auth(alice.token), "Content-Type": "application/json" },
+      body: JSON.stringify({ wid: 7 }),
+    });
+    privateChatId = ((await opened.json()) as { id: string }).id;
+    const cancel = (who: TestUser) =>
+      app.request(`/api/v2/turns/${turnId}/cancel`, { method: "POST", headers: auth(who.token) });
+    expect((await cancel(bob)).status).toBe(404);
+    expect((await cancel(alice)).status).toBe(202);
+  });
+
+  it("authorizes the chat topic for its owner only, and the workflow topic for every member", async () => {
+    const s = setup();
+    const u = await users();
+    const mine = await openPrivate(s, u.alice);
+    expect(await s.service.authorizeTopic(u.alice.user, u.alice.token, chatTopic(mine.id))).toBe(true);
+    expect(await s.service.authorizeTopic(u.bob.user, u.bob.token, chatTopic(mine.id))).toBe(false);
+    expect(await s.service.authorizeTopic(u.carol.user, u.carol.token, chatTopic(mine.id))).toBe(false);
+    expect(await s.service.authorizeTopic(u.bob.user, u.bob.token, workflowTopic(7))).toBe(true);
+  });
+
+  it("refuses the chat topic of a group chat to a user with no workflow access", async () => {
+    const s = setup();
+    const u = await users();
+    const general = await generalChat(s, u.alice);
+    expect(await s.service.authorizeTopic(u.carol.user, u.carol.token, chatTopic(general.id))).toBe(false);
+    expect(await s.service.authorizeTopic(u.bob.user, u.bob.token, chatTopic(general.id))).toBe(true);
+  });
+
+  it("mark-read moves the owner's read marker only", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    await say(s, u.alice, chat.id);
+    expect((await s.req("POST", `/api/v2/chats/${chat.id}/read`, u.alice)).status).toBe(204);
+  });
+
+  describe("sharing a reply to a group chat", () => {
+    async function shareSetup() {
+      const s = setup();
+      const u = await users();
+      const priv = await openPrivate(s, u.alice);
+      const general = await generalChat(s, u.alice);
+      const share = (who: TestUser, messageId: string, targetChatId: string) =>
+        s.req("POST", `/api/v2/messages/${messageId}/share`, who, { targetChatId });
+      return { s, u, priv, general, share };
+    }
+
+    it("copies a finished reply into the group chat as a system message attributed to the sharer", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id, {
+        parts: [
+          { type: "text", text: "The filter keeps rows with a value above 3." },
+          { type: "image", attachmentId: "00000000-0000-4000-8000-000000000001" },
+        ],
+      });
+      const watcher = collector();
+      s.hub.subscribe(chatTopic(general.id), watcher.client);
+
+      const res = await share(u.alice, reply.id, general.id);
+      expect(res.status).toBe(201);
+      const shared = (await res.json()) as Message;
+      expect(shared).toMatchObject({
+        chatId: general.id,
+        author: { kind: "system" },
+        parts: text("The filter keeps rows with a value above 3."),
+        shared: { byUid: 1, byName: "alice", agentName: "Texera" },
+        agent: null,
+      });
+      expect(watcher.frames.map(f => f.type)).toEqual(["message.created"]);
+
+      const channel = (await (await s.req("GET", `/api/v2/chats/${general.id}/messages`, u.bob)).json()) as Message[];
+      expect(channel.map(m => m.id)).toContain(shared.id);
+    });
+
+    it("keeps the card (proposal or run) of the shared reply so it shows in the group chat", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const withProposal = await agentReply(s, priv.id, { proposalId: "p-1" });
+      const withRun = await agentReply(s, priv.id, { runId: "r-1" });
+      const withBoth = await agentReply(s, priv.id, { proposalId: "p-2", runId: "r-2" });
+      const a = (await (await share(u.alice, withProposal.id, general.id)).json()) as Message;
+      const b = (await (await share(u.alice, withRun.id, general.id)).json()) as Message;
+      const c = (await (await share(u.alice, withBoth.id, general.id)).json()) as Message;
+      expect(a.agent).toMatchObject({
+        turnId: withProposal.agent?.turnId,
+        status: "done",
+        steps: [],
+        proposalId: "p-1",
+      });
+      expect(a.agent).not.toHaveProperty("runId");
+      expect(b.agent).toMatchObject({ runId: "r-1", status: "done", steps: [] });
+      expect(b.agent).not.toHaveProperty("proposalId");
+      expect(c.agent).toMatchObject({ proposalId: "p-2", runId: "r-2" });
+    });
+
+    it("keeps a text stand-in when the reply was only an image", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const onlyImage = await agentReply(s, priv.id, {
+        parts: [{ type: "image", attachmentId: "00000000-0000-4000-8000-000000000002" }],
+      });
+      const res = await share(u.alice, onlyImage.id, general.id);
+      expect(((await res.json()) as Message).parts).toEqual(text("(shared a chart)"));
+    });
+
+    it("refuses sharing a reply of a group chat (400)", async () => {
+      const { s, u, general, share } = await shareSetup();
+      const reply = await agentReply(s, general.id);
+      expect((await share(u.alice, reply.id, general.id)).status).toBe(400);
+    });
+
+    it("refuses sharing a message that is not an agent reply (400)", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const mine = await say(s, u.alice, priv.id, "my own words");
+      expect((await share(u.alice, mine, general.id)).status).toBe(400);
+    });
+
+    it("refuses sharing a reply that is still running (400)", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const running = await agentReply(s, priv.id, { status: "streaming" });
+      expect((await share(u.alice, running.id, general.id)).status).toBe(400);
+    });
+
+    it("refuses sharing a deleted reply (400)", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      await s.repo.softDelete(reply.id, new Date());
+      expect((await share(u.alice, reply.id, general.id)).status).toBe(400);
+    });
+
+    it("answers 404 when someone else shares the owner's reply, and for an unknown reply", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      expect((await share(u.bob, reply.id, general.id)).status).toBe(404);
+      expect((await share(u.alice, uuid(950), general.id)).status).toBe(404);
+      expect((await share(u.alice, "not-a-uuid", general.id)).status).toBe(404);
+    });
+
+    it("answers 404 for an unknown target chat", async () => {
+      const { s, u, priv, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      expect((await share(u.alice, reply.id, uuid(951))).status).toBe(404);
+    });
+
+    it("refuses a target that is a private chat (400), even the caller's own", async () => {
+      const { s, u, priv, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      expect((await share(u.alice, reply.id, priv.id)).status).toBe(400);
+    });
+
+    it("refuses a target in another workflow (400)", async () => {
+      const { s, u, priv, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      // Alice can open workflow 8 too, so this is a real cross-workflow target.
+      const other = (await (
+        await s.req("POST", "/api/v2/chats", u.alice, { wid: 8, title: "alice-in-carols" })
+      ).json()) as { id: string };
+      expect((await share(u.alice, reply.id, other.id)).status).toBe(400);
+    });
+
+    it("refuses an archived target (400)", async () => {
+      const { s, u, priv, general, share } = await shareSetup();
+      const reply = await agentReply(s, priv.id);
+      await s.req("PATCH", `/api/v2/chats/${general.id}`, u.alice, { archived: true });
+      expect((await share(u.alice, reply.id, general.id)).status).toBe(400);
+    });
   });
 });

@@ -12,12 +12,15 @@ import {
   listComments,
   listMembers,
   markChatRead,
+  openPrivateChat,
   postMessage,
+  shareMessage,
   toggleReaction,
 } from "@/lib/api/chat";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import {
+  applyMessageCreated,
   applyMessageUpdated,
   applyServerCopy,
   findMessage,
@@ -42,6 +45,42 @@ export function useCreateChat(wid: number) {
     mutationFn: (title: string) => createChat(wid, title),
     onSuccess: (chat: Chat) => upsertChat(queryClient, chat),
   });
+}
+
+/** The caller's private chat with the agent on `wid`, created on first use. Upserts it into the chat list. */
+export function useOpenPrivateChat(wid: number) {
+  const queryClient = useQueryClient();
+  return useMutation<Chat, Error, void>({
+    mutationFn: () => openPrivateChat(wid),
+    onSuccess: chat => upsertChat(queryClient, chat),
+  });
+}
+
+export interface ShareInput {
+  messageId: string;
+  targetChatId: string;
+}
+
+/**
+ * "Share to #channel". The returned system message goes into the target chat's channel cache at once; the socket
+ * frame for the same message is then a no-op. The sharer's own action never counts as unread.
+ */
+export function useShareMessage() {
+  const queryClient = useQueryClient();
+  return useMutation<Message, Error, ShareInput>({
+    mutationFn: ({ messageId, targetChatId }) => shareMessage(messageId, targetChatId),
+    onSuccess: message => applyMessageCreated(queryClient, message, { activeChatId: message.chatId }),
+  });
+}
+
+/** The caller's private chat among a workflow's chats, if it exists. */
+export function privateChatOf(chats: readonly Chat[] | undefined, uid: number): Chat | undefined {
+  return chats?.find(c => c.visibility === "private" && c.ownerUid === uid);
+}
+
+/** The group chats of a workflow (everything that is not a private chat). */
+export function groupChats(chats: readonly Chat[] | undefined): Chat[] {
+  return (chats ?? []).filter(c => c.visibility === "group");
 }
 
 export function useMembers(wid: number) {

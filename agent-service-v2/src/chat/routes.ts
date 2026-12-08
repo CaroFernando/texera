@@ -4,7 +4,9 @@ import {
   CreateChatRequestSchema,
   EditMessageRequestSchema,
   MarkReadRequestSchema,
+  OpenPrivateChatRequestSchema,
   PostMessageRequestSchema,
+  ShareMessageRequestSchema,
   ToggleReactionRequestSchema,
   UpdateChatRequestSchema,
   type ErrorBody,
@@ -98,6 +100,12 @@ export function chatRoutes(deps: ChatRouteDeps) {
     return c.json(await service.createChat(c.get("user"), tokenOf(c), body.wid, body.title), 201);
   });
 
+  /** The caller's private chat with the agent on the workflow, created on first use (spec 11). */
+  app.post("/api/v2/chats/private", auth, async c => {
+    const body = await readBody(c, OpenPrivateChatRequestSchema);
+    return c.json(await service.openPrivateChat(c.get("user"), tokenOf(c), body.wid), 200);
+  });
+
   app.patch("/api/v2/chats/:id", auth, async c => {
     const id = uuidParam(c, "id");
     const body = await readBody(c, UpdateChatRequestSchema);
@@ -166,6 +174,13 @@ export function chatRoutes(deps: ChatRouteDeps) {
     const id = uuidParam(c, "id");
     await service.remove(c.get("user"), tokenOf(c), id);
     return c.body(null, 204);
+  });
+
+  /** Shares a finished reply of the caller's private chat into a group chat (spec 11). */
+  app.post("/api/v2/messages/:id/share", auth, async c => {
+    const id = uuidParam(c, "id");
+    const body = await readBody(c, ShareMessageRequestSchema);
+    return c.json(await service.share(c.get("user"), tokenOf(c), id, body.targetChatId), 201);
   });
 
   app.post("/api/v2/messages/:id/reactions", auth, async c => {

@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-import type { Chat, Member } from "@texera-v2/protocol";
-import { ChevronDown, Hash, Users } from "lucide-react";
+import { PRIVATE_CHAT_TITLE, type Chat, type Member } from "@texera-v2/protocol";
+import { ChevronDown, Hash, Lock, Users } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,11 +20,18 @@ export interface ChannelHeaderProps {
   memberCount: number;
   members: Member[];
   onlineUids?: number[];
+  /** The caller's own private chat ("You + Texera"), or null when it does not exist yet. */
+  privateChat: Chat | null;
+  /** The user picked "You + Texera" in the switcher; the caller creates or opens the private chat. */
+  onOpenPrivate: () => void;
 }
 
 type Panel = "channels" | "members" | null;
 
-/** Channel bar: channel switcher (with unread badges and "+ New channel") and the member list popover. */
+/**
+ * Channel bar: channel switcher (with unread badges, "+ New channel" and the caller's "You + Texera" private chat)
+ * and the member list popover. A private chat shows no member list.
+ */
 export function ChannelHeader({
   chats,
   currentChatId,
@@ -33,13 +40,18 @@ export function ChannelHeader({
   memberCount,
   members,
   onlineUids = [],
+  privateChat,
+  onOpenPrivate,
 }: ChannelHeaderProps) {
   const [panel, setPanel] = useState<Panel>(null);
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // Private chats are never listed as channels; the caller's own one is reached through "You + Texera".
+  const channels = chats.filter(c => c.visibility !== "private");
   const current = chats.find(c => c.id === currentChatId);
+  const isPrivate = current?.visibility === "private" || privateChat?.id === currentChatId;
   const toggle = (p: Exclude<Panel, null>) => setPanel(open => (open === p ? null : p));
   const closeAll = () => {
     setPanel(null);
@@ -71,14 +83,14 @@ export function ChannelHeader({
           onClick={() => toggle("channels")}
           className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[14px] font-semibold text-ink hover:bg-ink/[0.06]"
         >
-          <Hash size={14} />
-          {current?.title ?? "channel"}
+          {isPrivate ? <Lock size={14} aria-hidden="true" /> : <Hash size={14} aria-hidden="true" />}
+          {isPrivate ? PRIVATE_CHAT_TITLE : (current?.title ?? "channel")}
           <ChevronDown size={14} className="text-ink-3" />
         </button>
 
         {panel === "channels" && (
           <div className="absolute top-full left-0 z-30 mt-1 w-64 rounded-lg border border-line bg-surface py-1 shadow-lg">
-            {chats.map(c => (
+            {channels.map(c => (
               <button
                 key={c.id}
                 type="button"
@@ -101,6 +113,28 @@ export function ChannelHeader({
                 )}
               </button>
             ))}
+            <div className="mt-1 border-t border-line pt-1">
+              <button
+                type="button"
+                aria-current={isPrivate ? "true" : undefined}
+                onClick={() => {
+                  onOpenPrivate();
+                  closeAll();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-paper"
+              >
+                <Lock size={12} className="text-ink-3" aria-hidden="true" />
+                <span className="truncate">{PRIVATE_CHAT_TITLE}</span>
+                {(privateChat?.unreadCount ?? 0) > 0 && (
+                  <span
+                    aria-label={`${privateChat?.unreadCount} unread`}
+                    className="ml-auto rounded-full bg-agent px-1.5 text-[10.5px] font-semibold text-on-accent"
+                  >
+                    {privateChat?.unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
             <div className="mt-1 border-t border-line pt-1">
               {creating ? (
                 <form onSubmit={submitNew} className="flex flex-col gap-1.5 px-2.5 py-1.5">
@@ -143,45 +177,49 @@ export function ChannelHeader({
         )}
       </div>
 
-      <div className="relative ml-auto">
-        <button
-          type="button"
-          aria-expanded={panel === "members"}
-          onClick={() => toggle("members")}
-          className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 hover:bg-ink/[0.06] hover:text-ink"
-        >
-          <Users size={13} />
-          {`${memberCount} members`}
-        </button>
+      {isPrivate ? (
+        <span className="ml-1 truncate text-[12px] text-ink-3">Only you can see this chat</span>
+      ) : (
+        <div className="relative ml-auto">
+          <button
+            type="button"
+            aria-expanded={panel === "members"}
+            onClick={() => toggle("members")}
+            className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 hover:bg-ink/[0.06] hover:text-ink"
+          >
+            <Users size={13} />
+            {`${memberCount} members`}
+          </button>
 
-        {panel === "members" && (
-          <div className="absolute top-full right-0 z-30 mt-1 w-72 rounded-lg border border-line bg-surface py-1 shadow-lg">
-            <ul aria-label="Members">
-              {members.map(m => {
-                const online = onlineUids.includes(m.uid);
-                return (
-                  <li key={m.uid} className="flex items-center gap-2.5 px-3 py-1.5">
-                    <span className="relative shrink-0">
-                      <Avatar name={m.name} size={24} />
-                      {online && (
-                        <span
-                          role="img"
-                          aria-label="online"
-                          className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface bg-ok"
-                        />
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{m.name}</span>
-                    <span className="rounded border border-line px-1 text-[10.5px] text-ink-2">
-                      {ACCESS_LABEL[m.access]}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-      </div>
+          {panel === "members" && (
+            <div className="absolute top-full right-0 z-30 mt-1 w-72 rounded-lg border border-line bg-surface py-1 shadow-lg">
+              <ul aria-label="Members">
+                {members.map(m => {
+                  const online = onlineUids.includes(m.uid);
+                  return (
+                    <li key={m.uid} className="flex items-center gap-2.5 px-3 py-1.5">
+                      <span className="relative shrink-0">
+                        <Avatar name={m.name} size={24} />
+                        {online && (
+                          <span
+                            role="img"
+                            aria-label="online"
+                            className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface bg-ok"
+                          />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{m.name}</span>
+                      <span className="rounded border border-line px-1 text-[10.5px] text-ink-2">
+                        {ACCESS_LABEL[m.access]}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

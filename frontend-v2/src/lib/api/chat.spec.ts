@@ -14,7 +14,9 @@ import {
   listComments,
   listMembers,
   markChatRead,
+  openPrivateChat,
   postMessage,
+  shareMessage,
   toggleReaction,
   updateChat,
 } from "./chat";
@@ -207,5 +209,71 @@ describe("cancelTurn", () => {
       parts: [{ type: "text", text: "x" }],
     });
     expect(message.agent?.status).toBe("streaming");
+  });
+});
+
+describe("private chats and sharing", () => {
+  beforeEach(() => {
+    useSession.getState().signOut();
+  });
+
+  it("POSTs the workflow to the private-chat route and parses the chat", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(makeChat({ id: "p1", visibility: "private", ownerUid: 2, title: "You + Texera" })),
+    );
+    const chat = await openPrivateChat(7);
+    const [path, init] = lastCall(fetchMock);
+    expect(path).toBe("/api/v2/chats/private");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ wid: 7 });
+    expect(chat).toMatchObject({ id: "p1", visibility: "private", ownerUid: 2 });
+  });
+
+  it("parses an old chat payload without visibility as a group chat", async () => {
+    const { visibility: _v, ownerUid: _o, ...legacy } = makeChat({ id: "c1" });
+    stubFetch(jsonResponse(legacy));
+    const chat = await openPrivateChat(7);
+    expect(chat.visibility).toBe("group");
+    expect(chat.ownerUid).toBeNull();
+  });
+
+  it("rejects a private chat response that is not a chat", async () => {
+    stubFetch(jsonResponse({ id: "p1" }));
+    await expect(openPrivateChat(7)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("surfaces the error of a private chat request", async () => {
+    stubFetch(jsonResponse({ error: { code: "not_found", message: "Workflow not found" } }, 404));
+    await expect(openPrivateChat(7)).rejects.toMatchObject({ status: 404, message: "Workflow not found" });
+  });
+
+  it("POSTs the target chat to the share route and parses the system message", async () => {
+    const shared = makeMessage({
+      id: "m9",
+      author: { kind: "system" },
+      shared: { byUid: 2, byName: "bob", agentName: "Texera" },
+    });
+    const fetchMock = stubFetch(jsonResponse(shared, 201));
+    const message = await shareMessage("a1", "c9");
+    const [path, init] = lastCall(fetchMock);
+    expect(path).toBe("/api/v2/messages/a1/share");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ targetChatId: "c9" });
+    expect(message.shared).toEqual({ byUid: 2, byName: "bob", agentName: "Texera" });
+  });
+
+  it("parses a message without the shared field as not shared", async () => {
+    const { shared: _s, ...legacy } = makeMessage({ id: "m1" });
+    stubFetch(jsonResponse(legacy, 201));
+    const message = await shareMessage("a1", "c9");
+    expect(message.shared).toBeUndefined();
+  });
+
+  it("surfaces a 400 for a reply that cannot be shared", async () => {
+    stubFetch(jsonResponse({ error: { code: "bad_request", message: "Only finished replies can be shared" } }, 400));
+    await expect(shareMessage("a1", "c9")).rejects.toMatchObject({
+      status: 400,
+      message: "Only finished replies can be shared",
+    });
   });
 });

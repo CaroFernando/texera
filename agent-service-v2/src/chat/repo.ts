@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import type { AgentMeta, Part, Reaction } from "@texera-v2/protocol";
+import { PRIVATE_CHAT_TITLE, type AgentMeta, type ChatVisibility, type Part, type Reaction } from "@texera-v2/protocol";
 import type { createDb } from "../db/client";
 import { chat, chatMember, chatWorkflow, message, messageReaction } from "../db/schema";
 
@@ -17,6 +17,17 @@ export interface ChatRow {
   title: string;
   createdAt: Date;
   archivedAt: Date | null;
+  /** "group" for shared channels; "private" for one person + the agent (spec 11). */
+  visibility: ChatVisibility;
+  /** The one human member of a private chat; null for group chats. */
+  ownerUid: number | null;
+}
+
+/** Who shared a reply from a private chat into a group chat (spec 11). */
+export interface SharedFrom {
+  byUid: number;
+  byName: string;
+  agentName: string;
 }
 
 export interface MessageRow {
@@ -35,6 +46,8 @@ export interface MessageRow {
   context: { selection?: string[] } | null;
   /** Agent replies only. */
   agentMeta: AgentMeta | null;
+  /** System messages that share a private-chat reply into a group chat. */
+  shared: SharedFrom | null;
   createdAt: Date;
   editedAt: Date | null;
   deletedAt: Date | null;
@@ -54,6 +67,7 @@ export interface NewMessage {
   alsoToChannel: boolean;
   context: { selection?: string[] } | null;
   agentMeta?: AgentMeta | null;
+  shared?: SharedFrom | null;
   createdAt: Date;
 }
 
@@ -80,9 +94,15 @@ export function compareCursor(a: MessageCursor, b: MessageCursor): number {
 }
 
 export interface ChatRepo {
-  listChats(wid: number): Promise<ChatRow[]>;
-  /** Throws ChatConflict when the title is taken in this workflow. */
+  /** Group chats of the workflow plus the private chat of `uid` on it (never anyone else's private chat). */
+  listChats(wid: number, uid: number): Promise<ChatRow[]>;
+  /** Creates a group chat. Throws ChatConflict when a group chat of this workflow has the title. */
   createChat(wid: number, title: string, createdBy: number): Promise<ChatRow>;
+  /**
+   * The private chat of `uid` on the workflow, created on first use. Race-safe: concurrent calls get the same row
+   * (the unique private key decides).
+   */
+  getOrCreatePrivateChat(wid: number, uid: number): Promise<ChatRow>;
   getChat(id: string): Promise<ChatRow | null>;
   /** Throws ChatConflict on a title clash. `archivedAt: null` un-archives. */
   updateChat(id: string, patch: { title?: string; archivedAt?: Date | null }): Promise<ChatRow>;
@@ -141,8 +161,24 @@ export function summarizeReplies(replies: { uid: number | null; name: string | n
 
 type Db = ReturnType<typeof createDb>["db"];
 
-function toChatRow(row: { id: string; wid: number; title: string; createdAt: Date; archivedAt: Date | null }): ChatRow {
-  return { id: row.id, wid: row.wid, title: row.title, createdAt: row.createdAt, archivedAt: row.archivedAt };
+function toChatRow(row: {
+  id: string;
+  wid: number;
+  title: string;
+  createdAt: Date;
+  archivedAt: Date | null;
+  visibility: string;
+  ownerUid: number | null;
+}): ChatRow {
+  return {
+    id: row.id,
+    wid: row.wid,
+    title: row.title,
+    createdAt: row.createdAt,
+    archivedAt: row.archivedAt,
+    visibility: row.visibility as ChatVisibility,
+    ownerUid: row.ownerUid,
+  };
 }
 
 function toMessageRow(row: typeof message.$inferSelect): MessageRow {
@@ -161,22 +197,28 @@ function toMessageRow(row: typeof message.$inferSelect): MessageRow {
     alsoToChannel: row.alsoToChannel,
     context: (row.context as MessageRow["context"]) ?? null,
     agentMeta: (row.agentMeta as AgentMeta | null) ?? null,
+    shared: (row.shared as SharedFrom | null) ?? null,
     createdAt: row.createdAt,
     editedAt: row.editedAt,
     deletedAt: row.deletedAt,
   };
 }
 
+/** Columns of a chat row as ChatRow reads them. */
+const chatColumns = {
+  id: chat.id,
+  wid: chatWorkflow.wid,
+  title: chat.title,
+  createdAt: chat.createdAt,
+  archivedAt: chat.archivedAt,
+  visibility: chat.visibility,
+  ownerUid: chat.ownerUid,
+};
+
 export function createDrizzleChatRepo(db: Db): ChatRepo {
   async function getChat(id: string): Promise<ChatRow | null> {
     const [row] = await db
-      .select({
-        id: chat.id,
-        wid: chatWorkflow.wid,
-        title: chat.title,
-        createdAt: chat.createdAt,
-        archivedAt: chat.archivedAt,
-      })
+      .select(chatColumns)
       .from(chat)
       .innerJoin(chatWorkflow, eq(chatWorkflow.chatId, chat.id))
       .where(eq(chat.id, id))
@@ -184,7 +226,7 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
     return row ? toChatRow(row) : null;
   }
 
-  /** Chat rows for one workflow; the title lock serializes creates per workflow. */
+  /** Group chats of one workflow with this title; the title lock serializes creates per workflow. */
   async function findByTitle(tx: Pick<Db, "select">, wid: number, title: string, exceptId?: string) {
     const rows = await tx
       .select({ id: chat.id })
@@ -193,6 +235,7 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
       .where(
         and(
           eq(chatWorkflow.wid, wid),
+          eq(chat.visibility, "group"),
           sql`lower(${chat.title}) = lower(${title})`,
           exceptId ? ne(chat.id, exceptId) : undefined,
         ),
@@ -222,18 +265,17 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
   }
 
   return {
-    async listChats(wid) {
+    async listChats(wid, uid) {
       const rows = await db
-        .select({
-          id: chat.id,
-          wid: chatWorkflow.wid,
-          title: chat.title,
-          createdAt: chat.createdAt,
-          archivedAt: chat.archivedAt,
-        })
+        .select(chatColumns)
         .from(chat)
         .innerJoin(chatWorkflow, eq(chatWorkflow.chatId, chat.id))
-        .where(eq(chatWorkflow.wid, wid))
+        .where(
+          and(
+            eq(chatWorkflow.wid, wid),
+            or(eq(chat.visibility, "group"), and(eq(chat.visibility, "private"), eq(chat.ownerUid, uid))),
+          ),
+        )
         .orderBy(asc(chat.createdAt));
       return rows.map(toChatRow);
     },
@@ -246,6 +288,42 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
         await tx.insert(chatWorkflow).values({ chatId: row.id, wid });
         return toChatRow({ ...row, wid });
       });
+    },
+
+    async getOrCreatePrivateChat(wid, uid) {
+      const privateKey = `${wid}:${uid}`;
+      const findPrivate = async () => {
+        const [row] = await db
+          .select(chatColumns)
+          .from(chat)
+          .innerJoin(chatWorkflow, eq(chatWorkflow.chatId, chat.id))
+          .where(eq(chat.privateKey, privateKey))
+          .limit(1);
+        return row ? toChatRow(row) : null;
+      };
+      const existing = await findPrivate();
+      if (existing) return existing;
+      // The unique private key makes a concurrent second insert a no-op; the re-read then finds the winner's row.
+      const created = await db.transaction(async tx => {
+        const [row] = await tx
+          .insert(chat)
+          .values({
+            title: PRIVATE_CHAT_TITLE,
+            createdBy: uid,
+            visibility: "private",
+            ownerUid: uid,
+            privateKey,
+          })
+          .onConflictDoNothing({ target: chat.privateKey })
+          .returning();
+        if (!row) return null;
+        await tx.insert(chatWorkflow).values({ chatId: row.id, wid });
+        return toChatRow({ ...row, wid });
+      });
+      if (created) return created;
+      const won = await findPrivate();
+      if (!won) throw new Error(`private chat ${privateKey} missing after a conflicting insert`);
+      return won;
     },
 
     getChat,
@@ -285,6 +363,7 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
           alsoToChannel: input.alsoToChannel,
           context: input.context,
           agentMeta: input.agentMeta ?? null,
+          shared: input.shared ?? null,
           createdAt: input.createdAt,
         })
         .onConflictDoNothing({ target: [message.chatId, message.clientMessageId] })
@@ -449,15 +528,20 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
 
 /** In-memory repo with the same semantics as the Postgres one. For tests only. */
 export function createMemoryChatRepo(clock: () => Date = () => new Date()): ChatRepo {
-  const chats: (ChatRow & { createdBy: number })[] = [];
+  const chats: (ChatRow & { createdBy: number; privateKey: string | null })[] = [];
   const messages: MessageRow[] = [];
   const reactionRows: { messageId: string; uid: number; emoji: string }[] = [];
   const members = new Map<string, Date>(); // `${chatId}:${uid}` -> lastReadAt
 
   const sameTitle = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  /** Titles are unique among group chats of a workflow only. */
+  const groupTitleTaken = (wid: number, title: string, exceptId?: string) =>
+    chats.some(c => c.id !== exceptId && c.wid === wid && c.visibility === "group" && sameTitle(c.title, title));
   const isChannelRow = (m: MessageRow) => isChannel(m) && m.deletedAt === null;
   const byTime = <T extends { createdAt: Date }>(a: T, b: T) => a.createdAt.getTime() - b.createdAt.getTime();
-  const toChat = ({ createdBy: _createdBy, ...row }: ChatRow & { createdBy: number }): ChatRow => ({ ...row });
+  const toChat = ({ createdBy: _createdBy, privateKey: _privateKey, ...row }: (typeof chats)[number]): ChatRow => ({
+    ...row,
+  });
   const cloneMsg = (m: MessageRow): MessageRow => structuredClone(m);
 
   function nextId() {
@@ -465,16 +549,45 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
   }
 
   return {
-    async listChats(wid) {
+    async listChats(wid, uid) {
       return chats
-        .filter(c => c.wid === wid)
+        .filter(c => c.wid === wid && (c.visibility === "group" || c.ownerUid === uid))
         .sort(byTime)
         .map(toChat);
     },
 
     async createChat(wid, title, createdBy) {
-      if (chats.some(c => c.wid === wid && sameTitle(c.title, title))) throw new ChatConflict();
-      const row = { id: nextId(), wid, title, createdAt: clock(), archivedAt: null, createdBy };
+      if (groupTitleTaken(wid, title)) throw new ChatConflict();
+      const row = {
+        id: nextId(),
+        wid,
+        title,
+        createdAt: clock(),
+        archivedAt: null,
+        createdBy,
+        visibility: "group" as const,
+        ownerUid: null,
+        privateKey: null,
+      };
+      chats.push(row);
+      return toChat(row);
+    },
+
+    async getOrCreatePrivateChat(wid, uid) {
+      const privateKey = `${wid}:${uid}`;
+      const existing = chats.find(c => c.privateKey === privateKey);
+      if (existing) return toChat(existing);
+      const row = {
+        id: nextId(),
+        wid,
+        title: PRIVATE_CHAT_TITLE,
+        createdAt: clock(),
+        archivedAt: null,
+        createdBy: uid,
+        visibility: "private" as const,
+        ownerUid: uid,
+        privateKey,
+      };
       chats.push(row);
       return toChat(row);
     },
@@ -487,12 +600,7 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
     async updateChat(id, patch) {
       const row = chats.find(c => c.id === id);
       if (!row) throw new Error(`chat ${id} not found`);
-      if (
-        patch.title !== undefined &&
-        chats.some(c => c.id !== id && c.wid === row.wid && sameTitle(c.title, patch.title!))
-      ) {
-        throw new ChatConflict();
-      }
+      if (patch.title !== undefined && groupTitleTaken(row.wid, patch.title, id)) throw new ChatConflict();
       if (patch.title !== undefined) row.title = patch.title;
       if (patch.archivedAt !== undefined) row.archivedAt = patch.archivedAt;
       return toChat(row);
@@ -506,6 +614,7 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
       const row: MessageRow = {
         ...input,
         agentMeta: input.agentMeta ?? null,
+        shared: input.shared ?? null,
         id: nextId(),
         editedAt: null,
         deletedAt: null,

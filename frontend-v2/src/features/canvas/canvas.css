@@ -55,8 +55,12 @@
   background: var(--color-paper);
 }
 
-/* Proposal preview overlay (preview-mapping.ts). Dashes move on added links; removed links are red. */
+/* Suggestion overlay (preview-mapping.ts). Added links are dashed accent; live drafts animate; removed links are red. */
 .tx-preview-edge-added {
+  stroke: var(--color-agent);
+}
+
+.tx-preview-edge-draft {
   stroke: var(--color-agent);
   animation: tx-preview-dash 1s linear infinite;
 }
@@ -65,14 +69,26 @@
   stroke: var(--color-err);
 }
 
+/* Ghost operator of a live draft: a slow pulse on its border box. */
+.tx-suggestion-draft {
+  animation: tx-suggestion-pulse 1.6s ease-in-out infinite;
+}
+
 @keyframes tx-preview-dash {
   to {
     stroke-dashoffset: -10;
   }
 }
 
+@keyframes tx-suggestion-pulse {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-agent) 25%, transparent);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .tx-preview-edge-added {
+  .tx-preview-edge-draft,
+  .tx-suggestion-draft {
     animation: none;
   }
 }

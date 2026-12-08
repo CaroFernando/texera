@@ -1,11 +1,12 @@
 import "./test-dom";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
 import { addLink, addOperator, type OperatorPredicate } from "@texera-v2/protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Command } from "@texera-v2/protocol";
 import { WorkflowCanvas } from "./WorkflowCanvas";
+import type { CanvasSuggestion } from "./preview-mapping";
 import { deleteSelection } from "./graph-edits";
 
 const origin = { name: "canvas-test" };
@@ -90,7 +91,18 @@ describe("WorkflowCanvas", () => {
   });
 });
 
-describe("WorkflowCanvas proposal overlay", () => {
+const suggestion = (id: string, commands: Command[], over: Partial<CanvasSuggestion> = {}): CanvasSuggestion => ({
+  id,
+  kind: "proposal",
+  number: 1,
+  agentName: "Texera",
+  originLabel: null,
+  commands,
+  createdAt: "2026-12-07T10:00:00Z",
+  ...over,
+});
+
+describe("WorkflowCanvas suggestions overlay", () => {
   const addCount: Command[] = [
     {
       id: "c1",
@@ -101,7 +113,7 @@ describe("WorkflowCanvas proposal overlay", () => {
     },
   ];
 
-  it("draws proposed operators as ghosts without writing to the doc", () => {
+  it("draws suggested operators as ghosts without writing to the doc or needing a click", () => {
     const doc = docWithTwoOperators();
     const { container } = render(
       <WorkflowCanvas
@@ -109,15 +121,45 @@ describe("WorkflowCanvas proposal overlay", () => {
         origin={origin}
         selection={[]}
         onSelectionChange={() => {}}
-        preview={{ proposalId: "p1", commands: addCount, label: "Count" }}
+        suggestions={[suggestion("p1", addCount, { number: 1 })]}
       />,
     );
     expect(container.querySelectorAll(".react-flow__node")).toHaveLength(3);
-    expect(screen.getByText("Proposed")).toBeInTheDocument();
+    expect(screen.getByText("+ suggested by Texera · #1")).toBeInTheDocument();
     expect(screen.getByText("Count the rows")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Preview · Count");
-    expect(container.querySelector("[data-proposal-id=p1]")).not.toBeNull();
     expect(doc.getMap("operatorIDMap").size).toBe(2);
+  });
+
+  it("draws no suggestions when hidden, but still draws locks", () => {
+    render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        suggestions={[suggestion("p1", addCount)]}
+        hideSuggestions
+        locks={{ a: { holderLabel: "proposal #4" } }}
+      />,
+    );
+    expect(screen.queryByText(/suggested by/)).toBeNull();
+    expect(screen.getByLabelText("Texera is editing this (proposal #4)")).toBeInTheDocument();
+  });
+
+  it("opens the suggestion when a ghost is clicked", () => {
+    const onOpen = vi.fn();
+    render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        suggestions={[suggestion("p1", addCount)]}
+        onOpenSuggestion={onOpen}
+      />,
+    );
+    fireEvent.click(document.querySelector('.react-flow__node[data-id="c"] .group') as HTMLElement);
+    expect(onOpen).toHaveBeenCalledWith("p1");
   });
 
   it("draws the removed operator with its tag while it stays in the doc", () => {
@@ -128,14 +170,47 @@ describe("WorkflowCanvas proposal overlay", () => {
         origin={origin}
         selection={[]}
         onSelectionChange={() => {}}
-        preview={{
-          proposalId: "p1",
-          commands: [{ id: "c1", op: "removeOperator", operatorId: "b", rationale: "Unused" }],
-        }}
+        suggestions={[suggestion("p1", [{ id: "c1", op: "removeOperator", operatorId: "b", rationale: "Unused" }])]}
       />,
     );
     expect(screen.getByText("Will be removed")).toBeInTheDocument();
     expect(doc.getMap("operatorIDMap").size).toBe(2);
+  });
+
+  it("dims the items outside the focused suggestion and exits focus on Escape", () => {
+    const onExit = vi.fn();
+    const { container } = render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        suggestions={[suggestion("p1", addCount)]}
+        focusSuggestionId="p1"
+        onExitFocus={onExit}
+      />,
+    );
+    const dimmed = (id: string) =>
+      (container.querySelector(`.react-flow__node[data-id="${id}"] > div`) as HTMLElement).style.opacity;
+    expect(dimmed("a")).toBe("0.25");
+    expect(dimmed("b")).toBe("0.25");
+    expect(dimmed("c")).toBe("");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not dim anything when nothing is focused", () => {
+    const { container } = render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        suggestions={[suggestion("p1", addCount)]}
+      />,
+    );
+    const a = container.querySelector('.react-flow__node[data-id="a"] > div') as HTMLElement;
+    expect(a.style.opacity).toBe("");
   });
 
   it("shows annotation markers for live operators only", () => {
@@ -265,7 +340,51 @@ describe("WorkflowCanvas run stats", () => {
   });
 });
 
-describe("WorkflowCanvas proposal placement", () => {
+describe("WorkflowCanvas ghost measurement", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("shows a ghost once its size is reported and passed back (controlled nodes stay hidden without it)", async () => {
+    // jsdom has no layout: report every observed node as 180x150 so React Flow measures the ghosts.
+    class ReportingObserver {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        setTimeout(
+          () => this.cb([{ target, contentRect: { width: 180, height: 150 } } as ResizeObserverEntry], this),
+          0,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", ReportingObserver);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(180);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(150);
+
+    const { container } = render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        suggestions={[
+          suggestion("p1", [
+            { id: "c1", op: "addOperator", operator: op("c"), position: { x: 400, y: 0 }, rationale: "Count" },
+          ]),
+        ]}
+      />,
+    );
+    const ghost = container.querySelector('.react-flow__node[data-id="c"]') as HTMLElement;
+    await waitFor(() => expect(ghost.style.visibility).toBe("visible"));
+  });
+});
+
+describe("WorkflowCanvas suggestion placement", () => {
   it("renders a ghost placed on an existing operator at a non-overlapping position", () => {
     const { container } = render(
       <WorkflowCanvas
@@ -273,10 +392,11 @@ describe("WorkflowCanvas proposal placement", () => {
         origin={origin}
         selection={[]}
         onSelectionChange={() => {}}
-        preview={{
-          proposalId: "p1",
-          commands: [{ id: "c1", op: "addOperator", operator: op("c"), position: { x: 0, y: 0 }, rationale: "Count" }],
-        }}
+        suggestions={[
+          suggestion("p1", [
+            { id: "c1", op: "addOperator", operator: op("c"), position: { x: 0, y: 0 }, rationale: "Count" },
+          ]),
+        ]}
       />,
     );
     const ghost = screen.getByText("Count").closest(".react-flow__node") as HTMLElement;

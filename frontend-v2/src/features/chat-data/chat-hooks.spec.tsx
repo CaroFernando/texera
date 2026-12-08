@@ -7,8 +7,19 @@ import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { jsonResponse, makeToken } from "@/lib/test-utils";
 import { applyFrame } from "./cache";
-import { activeAgentMessages, useCancelTurn, useChannel, useSendMessage, useToggleReaction } from "./chat-hooks";
-import { makeMessage } from "./test-fixtures";
+import {
+  activeAgentMessages,
+  groupChats,
+  privateChatOf,
+  useCancelTurn,
+  useChannel,
+  useChats,
+  useOpenPrivateChat,
+  useSendMessage,
+  useShareMessage,
+  useToggleReaction,
+} from "./chat-hooks";
+import { makeChat, makeMessage } from "./test-fixtures";
 
 const ME = 1;
 
@@ -322,5 +333,109 @@ describe("activeAgentMessages", () => {
     const messages = [makeMessage({ id: "u1" }), agent("a1", "streaming"), agent("a2", "done"), agent("a3", "queued")];
     expect(activeAgentMessages(messages).map(m => m.id)).toEqual(["a1", "a3"]);
     expect(activeAgentMessages([makeMessage({ id: "u2" })])).toEqual([]);
+  });
+});
+
+describe("private chat", () => {
+  const PRIVATE = makeChat({ id: "p1", visibility: "private", ownerUid: ME, title: "You + Texera" });
+  const GROUP = makeChat({ id: "g1" });
+
+  it("opens the private chat and upserts it into the chat list without duplicates", async () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.chats(7), [GROUP]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(PRIVATE)),
+    );
+
+    const { result } = renderHook(() => useOpenPrivateChat(7), { wrapper: wrapperFor(client) });
+    let opened: unknown;
+    await act(async () => {
+      opened = await result.current.mutateAsync();
+    });
+
+    expect(opened).toMatchObject({ id: "p1", visibility: "private" });
+    const list = client.getQueryData<Array<{ id: string }>>(queryKeys.chats(7))!;
+    expect(list.map(c => c.id)).toEqual(["g1", "p1"]);
+
+    // A second open (the server returns the same chat) replaces the entry instead of adding one.
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    const again = client.getQueryData<Array<{ id: string }>>(queryKeys.chats(7))!;
+    expect(again.map(c => c.id)).toEqual(["g1", "p1"]);
+  });
+
+  it("the chat list hook sees the private chat after it is opened", async () => {
+    const client = makeClient();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url.endsWith("/chats/private") ? jsonResponse(PRIVATE) : jsonResponse([GROUP]))),
+    );
+    const { result: chats } = renderHook(() => useChats(7), { wrapper: wrapperFor(client) });
+    await waitFor(() => expect(chats.current.data).toHaveLength(1));
+
+    const { result: open } = renderHook(() => useOpenPrivateChat(7), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await open.current.mutateAsync();
+    });
+    await waitFor(() => expect(chats.current.data?.map(c => c.id)).toEqual(["g1", "p1"]));
+  });
+
+  it("finds the caller's private chat and lists only group chats (pure helpers)", () => {
+    const other = makeChat({ id: "p2", visibility: "private", ownerUid: 99 });
+    const chats = [GROUP, other, PRIVATE];
+    expect(privateChatOf(chats, ME)?.id).toBe("p1");
+    expect(privateChatOf(chats, 42)).toBeUndefined();
+    expect(privateChatOf(undefined, ME)).toBeUndefined();
+    expect(groupChats(chats).map(c => c.id)).toEqual(["g1"]);
+    expect(groupChats(undefined)).toEqual([]);
+  });
+});
+
+describe("useShareMessage", () => {
+  it("inserts the shared message into the target channel, once, even when the socket frame follows", async () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.channel("g1"), {
+      pages: [[makeMessage({ id: "m1", chatId: "g1" })]],
+      pageParams: [undefined],
+    });
+    const shared = makeMessage({
+      id: "s1",
+      chatId: "g1",
+      author: { kind: "system" },
+      shared: { byUid: ME, byName: "me", agentName: "Texera" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(shared, 201)),
+    );
+
+    const { result } = renderHook(() => useShareMessage(), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await result.current.mutateAsync({ messageId: "a1", targetChatId: "g1" });
+    });
+    expect(channelIds(client, "g1")).toEqual(["m1", "s1"]);
+
+    // The socket frame for the same message arrives after the POST response.
+    applyFrame(client, { type: "message.created", topic: "chat:g1", message: shared }, { currentUid: ME });
+    expect(channelIds(client, "g1")).toEqual(["m1", "s1"]);
+  });
+
+  it("does not count the sharer's own share as unread", async () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.chats(7), [makeChat({ id: "g1", unreadCount: 0 })]);
+    client.setQueryData(queryKeys.channel("g1"), { pages: [[]], pageParams: [undefined] });
+    const shared = makeMessage({ id: "s1", chatId: "g1", author: { kind: "system" }, shared: null });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(shared, 201)),
+    );
+
+    const { result } = renderHook(() => useShareMessage(), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await result.current.mutateAsync({ messageId: "a1", targetChatId: "g1" });
+    });
+    expect(client.getQueryData<Array<{ unreadCount: number }>>(queryKeys.chats(7))![0]!.unreadCount).toBe(0);
   });
 });

@@ -21,6 +21,8 @@ export interface ComposerProps {
   selection?: { id: string; label: string }[];
   onClearSelection?: () => void;
   placeholder?: string;
+  /** "@" mention popup (agents and people). Default true; false in private chats, where only you read. */
+  mentions?: boolean;
   disabled?: boolean;
   autoFocus?: boolean;
   showAlsoToChannel?: boolean;
@@ -106,6 +108,7 @@ export function Composer({
   selection = [],
   onClearSelection,
   placeholder,
+  mentions = true,
   disabled = false,
   autoFocus = false,
   showAlsoToChannel = false,
@@ -200,7 +203,8 @@ export function Composer({
     commitImages(imagesRef.current.filter(i => !keys.includes(i.key)));
   };
 
-  const trigger = activeTrigger(text, caret);
+  const detected = activeTrigger(text, caret);
+  const trigger = detected?.kind === "@" && !mentions ? null : detected;
   const options = trigger ? buildOptions(trigger, members, agents, operators) : [];
   const popupOpen = trigger !== null && !dismissed && options.length > 0;
   const idx = Math.min(activeIndex, Math.max(options.length - 1, 0));

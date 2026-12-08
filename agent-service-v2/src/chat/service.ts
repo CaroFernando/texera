@@ -40,16 +40,21 @@ export type CancelOutcome = "cancelled" | "finished" | "unknown";
 
 /** What the agent runtime plugs into the chat service. */
 export interface AgentHooks {
-  /** A user message that mentions the agent was stored. The call must not block the request. */
+  /**
+   * A user message that mentions the agent was stored, or any user message in a private chat (spec 11). The call
+   * must not block the request.
+   */
   onMention(input: {
     chatId: string;
     wid: number;
     trigger: Message;
     invokedBy: { uid: number; name: string };
     token: string;
+    /** Set when the chat is a private chat: its owner. The turn's proposals and drafts carry it as their origin. */
+    privateOwner: { uid: number; name: string } | null;
   }): void;
-  /** The workflow a turn belongs to, or null for an unknown turn. */
-  turnWid(turnId: string): Promise<number | null>;
+  /** The workflow and chat a turn belongs to, or null for an unknown turn. */
+  turnChat(turnId: string): Promise<{ wid: number; chatId: string } | null>;
   cancel(turnId: string, byUid: number): Promise<CancelOutcome>;
 }
 
@@ -109,6 +114,13 @@ export interface ChatService {
   listComments(user: SessionUser, token: string, chatId: string): Promise<Message[]>;
   /** Stops an agent turn. Throws 404 for unknown turns and 409 for finished ones. */
   cancelTurn(user: SessionUser, token: string, turnId: string): Promise<"cancelled">;
+  /** The caller's private chat with the agent on `wid`, created on first use (spec 11). */
+  openPrivateChat(user: SessionUser, token: string, wid: number): Promise<Chat>;
+  /**
+   * Shares a finished agent reply from the caller's private chat into a group chat of the same workflow, as a system
+   * message (spec 11). Returns the new message.
+   */
+  share(user: SessionUser, token: string, messageId: string, targetChatId: string): Promise<Message>;
   /** Agent-side writes; see AgentChatPort. */
   agent: AgentChatPort;
   post(user: SessionUser, token: string, chatId: string, req: PostMessageRequest): Promise<PostResult>;
@@ -147,6 +159,7 @@ export function toMessageDto(
     reactions: reactions ?? [],
     context: row.context ?? null,
     agent: row.agentMeta ?? null,
+    shared: row.shared ?? null,
     clientMessageId: row.clientMessageId,
     createdAt: row.createdAt.toISOString(),
     editedAt: row.editedAt?.toISOString() ?? null,
@@ -213,10 +226,14 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       archived: row.archivedAt !== null,
       createdAt: row.createdAt.toISOString(),
       lastMessageAt: last?.toISOString() ?? null,
+      visibility: row.visibility,
+      ownerUid: row.ownerUid,
     };
   }
 
   async function publishChat(type: "chat.created" | "chat.updated", row: ChatRow) {
+    // Private chats are never announced on the workflow topic: only their owner may hear of them.
+    if (row.visibility === "private") return;
     const last = await repo.lastMessageAt(row.id);
     publish(workflowTopic(row.wid), { type, topic: workflowTopic(row.wid), chat: chatFrameDto(row, last) });
   }
@@ -229,11 +246,28 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     publish(chatTopic(root.chatId), { type: "message.updated", topic: chatTopic(root.chatId), message: dto });
   }
 
-  /** Loads the message, its chat, and checks the caller may use the chat's workflow. */
+  /**
+   * The one access rule for chats (spec 11). The caller must be able to use the chat's workflow; a private chat is
+   * further limited to its owner. Anyone else gets 404, so a private chat's existence is not revealed.
+   */
+  async function loadChatFor(user: SessionUser, token: string, chatId: string) {
+    const chat = await loadChat(chatId);
+    const { readonly } = await access.check(user, token, chat.wid);
+    assertCanUseChat(user, chat);
+    return { chat, readonly };
+  }
+
+  /** The private-chat rule alone, for callers that already checked the workflow. */
+  function assertCanUseChat(user: SessionUser, chat: ChatRow) {
+    if (chat.visibility === "private" && chat.ownerUid !== user.uid) {
+      throw new ServiceError(404, "not_found", "Chat not found");
+    }
+  }
+
+  /** Loads the message and its chat, and applies the chat access rule. */
   async function loadMessageForUser(user: SessionUser, token: string, messageId: string) {
     const msg = await loadMessage(messageId);
-    const chat = await loadChat(msg.chatId);
-    await access.check(user, token, chat.wid);
+    const { chat } = await loadChatFor(user, token, msg.chatId);
     return { msg, chat };
   }
 
@@ -292,16 +326,23 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
     async listChats(user, token, wid) {
       await access.check(user, token, wid);
-      let rows = await repo.listChats(wid);
-      if (rows.length === 0) {
+      let rows = await repo.listChats(wid, user.uid);
+      // "general" is created on first use when the workflow has no group chat; private chats do not count.
+      if (!rows.some(row => row.visibility === "group")) {
         try {
           await repo.createChat(wid, "general", user.uid);
         } catch (err) {
           if (!(err instanceof ChatConflict)) throw err;
         }
-        rows = await repo.listChats(wid);
+        rows = await repo.listChats(wid, user.uid);
       }
       return Promise.all(rows.map(row => chatDto(row, user.uid)));
+    },
+
+    async openPrivateChat(user, token, wid) {
+      await access.check(user, token, wid);
+      const row = await repo.getOrCreatePrivateChat(wid, user.uid);
+      return chatDto(row, user.uid);
     },
 
     async createChat(user, token, wid, title) {
@@ -318,8 +359,10 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     },
 
     async updateChat(user, token, chatId, patch) {
-      const chat = await loadChat(chatId);
-      const { readonly } = await access.check(user, token, chat.wid);
+      const { chat, readonly } = await loadChatFor(user, token, chatId);
+      if (chat.visibility === "private") {
+        throw new ServiceError(403, "forbidden", "Private chats cannot be renamed or archived");
+      }
       // Renaming and archiving change the chat for everyone, so they need write access to the workflow.
       if (readonly) throw new ServiceError(403, "forbidden", "Renaming or archiving a chat needs write access");
       let row: ChatRow;
@@ -337,8 +380,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     },
 
     async listMessages(user, token, chatId, opts) {
-      const chat = await loadChat(chatId);
-      await access.check(user, token, chat.wid);
+      await loadChatFor(user, token, chatId);
       let before: MessageCursor | undefined;
       if (opts.before !== undefined) {
         const anchor = await repo.getMessage(opts.before);
@@ -349,14 +391,15 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     },
 
     async listComments(user, token, chatId) {
-      const chat = await loadChat(chatId);
-      await access.check(user, token, chat.wid);
+      await loadChatFor(user, token, chatId);
       return hydrate(await repo.listAnchoredRoots(chatId));
     },
 
     async post(user, token, chatId, req) {
-      const chat = await loadChat(chatId);
-      await access.check(user, token, chat.wid);
+      const { chat } = await loadChatFor(user, token, chatId);
+      if (chat.visibility === "private" && req.anchor) {
+        throw new ServiceError(400, "bad_request", "Private chats do not take comments on operators");
+      }
       if (chat.archivedAt) throw new ServiceError(409, "conflict", "This chat is archived");
       await assertImagesInChat(chatId, req.parts);
 
@@ -389,25 +432,28 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
       publish(chatTopic(chatId), { type: "message.created", topic: chatTopic(chatId), message });
       if (row.threadRootId) await publishRootUpdate(row.threadRootId);
-      if (deps.agent && req.parts.some(isAgentMention)) {
+      // Every user message in a private chat starts a turn, mention or not (spec 11). Group chats need a mention.
+      const privateOwner = chat.visibility === "private" ? { uid: user.uid, name: user.name || user.email } : null;
+      if (deps.agent && (privateOwner !== null || req.parts.some(isAgentMention))) {
         deps.agent.onMention({
           chatId,
           wid: chat.wid,
           trigger: message,
           invokedBy: { uid: user.uid, name: user.name || user.email },
           token,
+          privateOwner,
         });
       }
       return { message, created: true };
     },
 
     async cancelTurn(user, token, turnId) {
-      // Intentional: any member with access to the workflow may stop a turn. Chats are shared, so anyone who can
-      // see the agent answering can also stop it, not only the person who mentioned the agent.
+      // Intentional: any member with access to the workflow may stop a turn in a group chat. A turn of a private
+      // chat is stopped by its owner only (404 for anyone else).
       const hooks = deps.agent;
-      const wid = hooks ? await hooks.turnWid(turnId) : null;
-      if (!hooks || wid === null) throw new ServiceError(404, "not_found", "Turn not found");
-      await access.check(user, token, wid);
+      const located = hooks ? await hooks.turnChat(turnId) : null;
+      if (!hooks || !located) throw new ServiceError(404, "not_found", "Turn not found");
+      await loadChatFor(user, token, located.chatId);
       const outcome = await hooks.cancel(turnId, user.uid);
       if (outcome === "unknown") throw new ServiceError(404, "not_found", "Turn not found");
       if (outcome === "finished") throw new ServiceError(409, "conflict", "The turn already finished");
@@ -458,9 +504,68 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     },
 
     async markRead(user, token, chatId, at) {
-      const chat = await loadChat(chatId);
-      await access.check(user, token, chat.wid);
+      await loadChatFor(user, token, chatId);
       await repo.markRead(chatId, user.uid, at ?? now());
+    },
+
+    async share(user, token, messageId, targetChatId) {
+      const { msg, chat: source } = await loadMessageForUser(user, token, messageId);
+      if (source.visibility !== "private") {
+        throw new ServiceError(400, "bad_request", "Only replies from a private chat can be shared");
+      }
+      if (msg.deletedAt) throw new ServiceError(400, "bad_request", "The message was deleted");
+      const meta = msg.agentMeta;
+      if (msg.authorKind !== "agent" || meta === null) {
+        throw new ServiceError(400, "bad_request", "Only agent replies can be shared");
+      }
+      if (meta.status !== "done") throw new ServiceError(400, "bad_request", "Only finished replies can be shared");
+
+      const target = await loadChat(targetChatId);
+      await access.check(user, token, target.wid);
+      if (target.wid !== source.wid) {
+        throw new ServiceError(400, "bad_request", "The target chat is in another workflow");
+      }
+      if (target.visibility !== "group") {
+        throw new ServiceError(400, "bad_request", "Replies can only be shared into a group chat");
+      }
+      if (target.archivedAt) throw new ServiceError(400, "bad_request", "The target chat is archived");
+
+      // Images stay in the private chat: the copy keeps the text and the card, and says what it was.
+      const kept = msg.parts.filter(p => p.type !== "image");
+      const parts: Part[] = kept.length > 0 ? kept : [{ type: "text", text: "(shared a chart)" }];
+      // The card (proposal or run) is rebuilt from the shared reply's ids; the steps stay in the private chat.
+      const agentMeta: AgentMeta | null =
+        meta.proposalId || meta.runId
+          ? {
+              turnId: meta.turnId,
+              status: "done",
+              steps: [],
+              ...(meta.proposalId ? { proposalId: meta.proposalId } : {}),
+              ...(meta.runId ? { runId: meta.runId } : {}),
+            }
+          : null;
+      const { message: row } = await repo.insertMessage({
+        chatId: target.id,
+        clientMessageId: null,
+        authorKind: "system",
+        authorUid: null,
+        authorName: null,
+        authorHandle: null,
+        parts,
+        threadRootId: null,
+        anchorOperatorId: null,
+        anchorLabel: null,
+        alsoToChannel: false,
+        context: null,
+        agentMeta,
+        shared: {
+          byUid: user.uid,
+          byName: user.name || user.email,
+          agentName: msg.authorName ?? AGENT_NAME,
+        },
+        createdAt: now(),
+      });
+      return publishCreated(row);
     },
 
     async authorizeTopic(user, token, topic) {
@@ -469,7 +574,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           const chat = await repo.getChat(topic.slice("chat:".length));
           if (!chat) return false;
           await access.check(user, token, chat.wid);
-          return true;
+          return chat.visibility !== "private" || chat.ownerUid === user.uid;
         }
         if (topic.startsWith("workflow:")) {
           const wid = Number(topic.slice("workflow:".length));

@@ -47,6 +47,7 @@ import { createProposalChatPort } from "./chat/system";
 import { createDrizzleProposalRepo } from "./proposals/repo";
 import { proposalRoutes } from "./proposals/routes";
 import { createProposalService, type ProposalService } from "./proposals/service";
+import { createDraftBoard } from "./proposals/draft-board";
 import { createWorkflowWriter } from "./proposals/writer";
 import { createCuLister, createCuResolver, createRunExecutor } from "./runs/executor";
 import { createDrizzleRunRepo } from "./runs/repo";
@@ -108,7 +109,7 @@ async function main() {
           ?.enqueue({ ...rest, triggerMessage: trigger })
           .catch(err => logger.error({ err: safeErr(err) }, "could not start the agent turn"));
       },
-      turnWid: turnId => agentRef.runner?.turnWid(turnId) ?? Promise.resolve(null),
+      turnChat: turnId => agentRef.runner?.turnChat(turnId) ?? Promise.resolve(null),
       cancel: (turnId, byUid) => {
         logger.info({ turnId, byUid }, "agent turn cancel requested");
         return agentRef.runner?.cancel(turnId) ?? Promise.resolve<CancelOutcome>("unknown");
@@ -116,7 +117,13 @@ async function main() {
     },
   });
   const chatPort = createProposalChatPort({ repo: chatRepo, hub: chatHub });
+  // Live drafts of running agent turns (task P1): the runner writes them, the canvas shows them.
+  const draftBoard = createDraftBoard({
+    hub: chatHub,
+    onError: err => logger.error({ err: safeErr(err) }, "could not publish an agent draft"),
+  });
   const proposals = createProposalService({
+    drafts: draftBoard,
     repo: createDrizzleProposalRepo(db),
     writer: createWorkflowWriter({ collab }),
     chat: chatPort,
@@ -158,7 +165,9 @@ async function main() {
     writer: createVersionWriter({ collab, ledger: createLedger(ledgerStore) }),
     proposals,
     chat: chatPort,
-    listChatIds: async wid => (await chatRepo.listChats(wid)).filter(c => c.archivedAt === null).map(c => c.id),
+    // Restore notices go to the group chats (uid 0 owns no private chat, so none is listed).
+    listChatIds: async wid =>
+      (await chatRepo.listChats(wid, 0)).filter(c => c.archivedAt === null && c.visibility === "group").map(c => c.id),
   });
 
   const attachments = createAttachmentService({
@@ -199,6 +208,7 @@ async function main() {
     maxSteps: env.AGENT_MAX_STEPS,
     contextChars: env.AGENT_CONTEXT_CHARS,
     proposals,
+    drafts: draftBoard,
     runs,
     attachments,
     charts,

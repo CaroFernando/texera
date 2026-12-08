@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APICallError, simulateReadableStream } from "ai";
-import { NODE_BOX } from "@texera-v2/protocol";
+import { GROUP_ORIGIN, NODE_BOX, type AgentDraft } from "@texera-v2/protocol";
 import { fakeAttachments, fakeCharts } from "./fixtures";
 import { MockLanguageModelV4 } from "ai/test";
 import {
@@ -38,6 +38,8 @@ import {
   type AgentRunner,
 } from "./runner";
 import { createMemoryAgentStore } from "./store";
+import type { DraftBoard } from "../proposals/port";
+import { layoutAddedOperators } from "@texera-v2/protocol";
 
 const silent = { info() {}, error() {} };
 const MENTION: Part = { type: "mention", target: { kind: "agent", handle: "texera", name: "Texera" } };
@@ -64,6 +66,12 @@ interface SetupOptions {
   logger?: { info(o: object, m?: string): void; error(o: object, m?: string): void };
   /** The requester has read-only access to the workflow. */
   readonly?: boolean;
+  /** Posts into the requester's private chat on the workflow (spec 11) instead of the group chat. */
+  privateChat?: boolean;
+  /** The live draft board (P1). */
+  drafts?: Pick<DraftBoard, "update" | "clear">;
+  /** Records "created" for every createFromDraft call, to check the order against the draft board. */
+  log?: string[];
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -75,12 +83,21 @@ async function setup(opts: SetupOptions = {}) {
       onMention: ({ trigger, ...rest }) => {
         void runner.enqueue({ ...rest, triggerMessage: trigger });
       },
-      turnWid: turnId => runner.turnWid(turnId),
+      turnChat: turnId => runner.turnChat(turnId),
       cancel: turnId => runner.cancel(turnId),
     },
   });
   const store = createMemoryAgentStore();
   const proposals = fakeProposalPort(opts.settings);
+  const proposalPort = opts.log
+    ? {
+        ...proposals.port,
+        createFromDraft: (input: Parameters<typeof proposals.port.createFromDraft>[0]) => {
+          opts.log!.push("created");
+          return proposals.port.createFromDraft(input);
+        },
+      }
+    : proposals.port;
   const runs = fakeRunPort(opts.runOutcome);
   const ledger = createMemoryChangeStore();
   const model = new MockLanguageModelV4({
@@ -117,7 +134,8 @@ async function setup(opts: SetupOptions = {}) {
     catalog,
     model: () => model,
     modelId: "test-model",
-    proposals: proposals.port,
+    proposals: proposalPort,
+    drafts: opts.drafts,
     runs: runs.port,
     attachments: opts.attachments?.port,
     charts: opts.charts?.charts,
@@ -129,7 +147,9 @@ async function setup(opts: SetupOptions = {}) {
   });
 
   const alice = await makeUser(1, "alice");
-  const chatId = (await t.service.listChats(alice.user, alice.token, 7))[0].id;
+  const chatId = opts.privateChat
+    ? (await t.service.openPrivateChat(alice.user, alice.token, 7)).id
+    : (await t.service.listChats(alice.user, alice.token, 7))[0].id;
   const frames: ServerFrame[] = [];
   t.hub.subscribe(chatTopic(chatId), { send: f => void frames.push(f) });
 
@@ -1401,5 +1421,212 @@ describe("viewChart limit", () => {
     expect(JSON.stringify(s.model.doStreamCalls[3].prompt)).toContain("Already looked at 2 charts this turn");
     const [reply] = await s.agentReplies();
     expect(reply.parts.filter(p => p.type === "image")).toHaveLength(2);
+  });
+});
+
+describe("private chats, live drafts and turn chats", () => {
+  const addFilter = {
+    toolCall: {
+      id: "a1",
+      name: "addOperator",
+      input: {
+        operatorType: "Filter",
+        after: "op-1",
+        properties: { predicate: "a > 2" },
+        rationale: "Keep only rows above two",
+      },
+    },
+  };
+  const failing = () => ({
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start", warnings: [] },
+        { type: "error", error: new Error("boom") },
+      ],
+    }),
+  });
+  /** A board that records every update and clear into the shared log. */
+  function recordingBoard(log: string[]) {
+    const updates: AgentDraft[] = [];
+    const board: Pick<DraftBoard, "update" | "clear"> = {
+      update: draft => {
+        updates.push(draft);
+        log.push("update");
+      },
+      clear: (_wid, turnId) => {
+        log.push(`clear:${turnId}`);
+      },
+    };
+    return { board, updates };
+  }
+
+  it("a turn in a private chat proposes with the owner as origin, needs no mention, and the prompt says it is private", async () => {
+    const s = await setup({
+      privateChat: true,
+      streams: [streamFor(addFilter), streamFor({ text: ["Proposed a filter."] })],
+    });
+    await s.post(text("add a filter"));
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.proposals.created).toHaveLength(1);
+    expect(s.proposals.created[0].origin).toMatchObject({ chatVisibility: "private", ownerName: "alice" });
+    expect(typeof s.proposals.created[0].origin?.ownerUid).toBe("number");
+    const prompt = JSON.stringify(s.model.doStreamCalls[0].prompt);
+    expect(prompt).toContain("You are in a private one-to-one chat with alice");
+    expect(prompt).toContain("answer without an @mention");
+    expect(prompt).toContain("still appear on the shared canvas");
+    expect(prompt).toContain("Reply to the latest message in this private chat.");
+  });
+
+  it("a group turn keeps GROUP_ORIGIN and the group prompt has no private line", async () => {
+    const s = await setup({ streams: [streamFor(addFilter), streamFor({ text: ["Proposed."] })] });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.proposals.created[0].origin).toEqual(GROUP_ORIGIN);
+    const prompt = JSON.stringify(s.model.doStreamCalls[0].prompt);
+    expect(prompt).not.toContain("private one-to-one chat");
+    expect(prompt).not.toContain("This chat is private");
+  });
+
+  it("a follow-up after a run started in a private chat keeps the owner as origin", async () => {
+    const s = await setup({
+      streams: [
+        streamFor({
+          toolCall: {
+            id: "n1",
+            name: "annotate",
+            input: { operatorId: "op-1", text: "No rows came out.", rationale: "zero rows out" },
+          },
+        }),
+        streamFor({ text: ["Run report."] }),
+      ],
+    });
+    const privateChat = await s.t.repo.getOrCreatePrivateChat(7, 1);
+    const run = fakeRun({
+      chatId: privateChat.id,
+      status: "completed",
+      number: 7,
+      targetOperatorIds: [],
+      operators: {
+        "op-1": {
+          state: "Completed",
+          inputTuples: 20,
+          outputTuples: 0,
+          totalRowCount: 20,
+          error: null,
+          resultMode: "table",
+          warnings: [],
+        },
+      },
+    });
+    // The report posts into the private chat, which the spec does not subscribe to: wait for the turn itself.
+    await s.runner.followUpRun(run, { threadRootId: null, token: s.token });
+    await s.runner.idle();
+
+    expect(s.proposals.created).toHaveLength(1);
+    expect(s.proposals.created[0].origin).toMatchObject({ chatVisibility: "private", ownerName: "alice" });
+    expect(typeof s.proposals.created[0].origin?.ownerUid).toBe("number");
+    expect(JSON.stringify(s.model.doStreamCalls[0].prompt)).toContain("private one-to-one chat with alice");
+  });
+
+  it("each accepted edit publishes the laid-out draft, and the draft is cleared once, after the proposal exists", async () => {
+    const log: string[] = [];
+    const { board, updates } = recordingBoard(log);
+    const s = await setup({
+      drafts: board,
+      log,
+      streams: [streamFor(addFilter), streamFor({ text: ["Proposed."] })],
+    });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const turnId = s.replyTurnId();
+    // addOperator and its link are two accepted commands: one update after each.
+    expect(log).toEqual(["update", "update", "created", `clear:${turnId}`]);
+    expect(updates[0].commands).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      wid: 7,
+      turnId,
+      chatId: s.chatId,
+      agent: { handle: "texera", name: "Texera" },
+      requestedBy: { uid: 1, name: "alice" },
+      origin: GROUP_ORIGIN,
+    });
+    // The published commands are the ones the proposal gets: laid out, not the raw ones.
+    expect(updates.at(-1)?.commands).toEqual(s.proposals.created[0].commands);
+    const base = workflow([operator("op-1", "Filter", { predicate: "a > 1" })]);
+    expect(updates.at(-1)?.commands).toEqual(layoutAddedOperators(base, s.proposals.created[0].commands));
+  });
+
+  it("a failed turn clears its draft; no proposal is made", async () => {
+    const log: string[] = [];
+    const { board } = recordingBoard(log);
+    const s = await setup({ drafts: board, log, streams: [streamFor(addFilter), failing()] });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("failed");
+    expect(log).toEqual(["update", "update", `clear:${s.replyTurnId()}`]);
+  });
+
+  it("a cancelled turn clears its draft", async () => {
+    const log: string[] = [];
+    const { board } = recordingBoard(log);
+    const deltas = Array.from({ length: 40 }, (_, i) => `part${i} of a long answer that streams. `);
+    const s = await setup({
+      drafts: board,
+      log,
+      streams: [streamFor(addFilter), streamFor({ text: deltas }, { chunkDelayInMs: 15 })],
+    });
+    await s.post([...text("add a filter "), MENTION]);
+    await waitFor(() => log.includes("update"));
+    const [reply] = await s.agentReplies();
+    expect(await s.runner.cancel(reply.agent!.turnId)).toBe("cancelled");
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(log.filter(entry => entry.startsWith("clear:"))).toEqual([`clear:${reply.agent!.turnId}`]);
+    expect(log).not.toContain("created");
+  });
+
+  it("a board that throws never fails the turn: the proposal is still made", async () => {
+    const throwing: Pick<DraftBoard, "update" | "clear"> = {
+      update: () => {
+        throw new Error("board down");
+      },
+      clear: () => {
+        throw new Error("board down");
+      },
+    };
+    const s = await setup({ drafts: throwing, streams: [streamFor(addFilter), streamFor({ text: ["Proposed."] })] });
+    await s.post([...text("add a filter "), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("done");
+    expect(s.proposals.created).toHaveLength(1);
+  });
+
+  it("turnChat gives the workflow and chat of a queued, running or finished turn, and null for an unknown one", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const s = await setup({ holdReply: gate, streams: [streamFor({ text: ["Answer."] })] });
+    await s.post([...text("hello "), MENTION]);
+    await waitFor(() => s.replyTurnId() !== "");
+    const turnId = s.replyTurnId();
+
+    expect(await s.runner.turnChat(turnId)).toEqual({ wid: 7, chatId: s.chatId });
+    release();
+    await s.waitTerminal();
+    await s.runner.idle();
+    expect(await s.runner.turnChat(turnId)).toEqual({ wid: 7, chatId: s.chatId });
+    expect(await s.runner.turnChat("no-such-turn")).toBeNull();
   });
 });

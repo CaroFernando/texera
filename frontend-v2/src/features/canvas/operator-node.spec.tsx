@@ -1,11 +1,12 @@
 import "./test-dom";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { Annotation } from "@texera-v2/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { OperatorNode } from "./OperatorNode";
 import { annotationsByOperator, type OperatorNodeData } from "./flow-mapping";
+import type { SuggestionItem } from "./preview-mapping";
 
 const data: OperatorNodeData = {
   operatorType: "KeywordSearch",
@@ -68,6 +69,28 @@ describe("OperatorNode", () => {
   });
 });
 
+/** The inline diff block under a modified operator. */
+function inlineBlock(): HTMLElement {
+  const block = document.querySelector<HTMLElement>('button[aria-label^="Suggested change by"]');
+  if (!block) throw new Error("inline diff not rendered");
+  return block;
+}
+
+function suggestion(over: Partial<SuggestionItem> = {}): SuggestionItem {
+  return {
+    kind: "added",
+    rationales: [],
+    changes: [],
+    suggestionId: "p1",
+    draft: false,
+    tag: "#3",
+    agentName: "Texera",
+    originLabel: null,
+    moreCount: 0,
+    ...over,
+  };
+}
+
 function annotation(over: Partial<Annotation> = {}): Annotation {
   return {
     id: "an1",
@@ -97,37 +120,143 @@ describe("OperatorNode overlays", () => {
     expect(screen.queryByLabelText(/Texera is editing/)).toBeNull();
   });
 
-  it("renders a ghost with a Proposed tag and a rationale tooltip", () => {
+  it("renders a ghost with its suggested-by label, origin and rationale tooltip", () => {
     renderNode({
       ...data,
       ghost: true,
-      preview: { kind: "added", rationales: ["Count the rows"], changes: [] },
+      suggestion: suggestion({
+        kind: "added",
+        rationales: ["Count the rows"],
+        originLabel: "from Ana's private chat",
+      }),
     });
-    expect(screen.getByText("Proposed")).toBeInTheDocument();
+    expect(screen.getByText("+ suggested by Texera · #3")).toBeInTheDocument();
+    expect(screen.getByText("from Ana's private chat")).toBeInTheDocument();
     expect(screen.getByText("Count the rows")).toBeInTheDocument();
-    expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent("Proposed operator");
+    expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent("Suggested operator");
   });
 
-  it("shows the property diff and rationale for a modified operator", () => {
+  it("shows a drafting tag and a pulse on a live draft ghost", () => {
+    const { container } = renderNode({
+      ...data,
+      ghost: true,
+      suggestion: suggestion({ kind: "added", draft: true, tag: "drafting…" }),
+    });
+    expect(screen.getByText("+ suggested by Texera · drafting…")).toBeInTheDocument();
+    expect(container.querySelector(".tx-suggestion-draft")).not.toBeNull();
+  });
+
+  it("shows the more-suggestions chip when older suggestions touch the same item", () => {
+    renderNode({ ...data, ghost: true, suggestion: suggestion({ kind: "added", moreCount: 2 }) });
+    expect(screen.getByText("+2 more suggestions")).toBeInTheDocument();
+  });
+
+  it("does not show a more-suggestions chip when nothing else touches the item", () => {
+    renderNode({ ...data, ghost: true, suggestion: suggestion({ kind: "added", moreCount: 0 }) });
+    expect(screen.queryByText(/more suggestion/)).toBeNull();
+  });
+
+  it("shows the property diff inline, always visible, with old and new values", () => {
     renderNode({
       ...data,
-      preview: {
+      suggestion: suggestion({
         kind: "modified",
         rationales: ["Use the age column"],
-        changes: [{ label: "column", before: '"name"', after: '"age"' }],
-      },
+        changes: [{ label: "column", before: '"name"', after: '"age"', beforeShort: '"name"', afterShort: '"age"' }],
+      }),
     });
-    expect(screen.getByText("Changed")).toBeInTheDocument();
-    const tip = screen.getByRole("tooltip", { hidden: true });
-    expect(tip).toHaveTextContent("Use the age column");
-    expect(tip).toHaveTextContent("column:");
-    expect(screen.getByText('"name"')).toBeInTheDocument();
-    expect(screen.getByText('"age"')).toBeInTheDocument();
+    const block = inlineBlock();
+    expect(within(block).getByText("column")).toBeInTheDocument();
+    expect(within(block).getByText('"name"')).toHaveClass("line-through", "text-err");
+    expect(within(block).getByText('"age"')).toHaveClass("text-ok");
+    // The rationale stays in the hover card.
+    expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent("Use the age column");
   });
 
-  it("marks a removed operator as will be removed", () => {
-    renderNode({ ...data, preview: { kind: "removed", rationales: ["Unused"], changes: [] } });
+  it("truncates long inline values and keeps the full value in the title", () => {
+    const long = `"${"x".repeat(80)}"`;
+    renderNode({
+      ...data,
+      suggestion: suggestion({
+        kind: "modified",
+        changes: [{ label: "expression", before: long, after: '"short"', beforeShort: long, afterShort: '"short"' }],
+      }),
+    });
+    const shown = screen.getByTitle(long);
+    expect(shown.textContent?.length).toBeLessThanOrEqual(24);
+    expect(shown.textContent?.endsWith("…")).toBe(true);
+    expect(screen.getByTitle('"short"')).toHaveTextContent('"short"');
+  });
+
+  it("shows the focused short values inline, with the whole values in the titles", () => {
+    const before = '[{"attribute":"attendance","sortPreference":"DESC"}]';
+    const after = '[{"attribute":"attendance","sortPreference":"ASC"}]';
+    renderNode({
+      ...data,
+      suggestion: suggestion({
+        kind: "modified",
+        changes: [{ label: "sort", before, after, beforeShort: '…ference":"DESC"}]', afterShort: '…ference":"ASC"}]' }],
+      }),
+    });
+    const block = inlineBlock();
+    expect(within(block).getByText('…ference":"DESC"}]')).toHaveAttribute("title", before);
+    expect(within(block).getByText('…ference":"ASC"}]')).toHaveAttribute("title", after);
+  });
+
+  it("shows at most three inline rows and a +N more changes line", () => {
+    renderNode({
+      ...data,
+      suggestion: suggestion({
+        kind: "modified",
+        changes: [
+          { label: "a", before: "1", after: "2", beforeShort: "1", afterShort: "2" },
+          { label: "b", before: "1", after: "2", beforeShort: "1", afterShort: "2" },
+          { label: "c", before: "1", after: "2", beforeShort: "1", afterShort: "2" },
+          { label: "d", before: "1", after: "2", beforeShort: "1", afterShort: "2" },
+          { label: "e", before: "1", after: "2", beforeShort: "1", afterShort: "2" },
+        ],
+      }),
+    });
+    const block = inlineBlock();
+    expect(within(block).getByText("a")).toBeInTheDocument();
+    expect(within(block).getByText("c")).toBeInTheDocument();
+    expect(within(block).queryByText("d")).toBeNull();
+    expect(within(block).getByText("+2 more changes")).toBeInTheDocument();
+  });
+
+  it("opens the suggestion when the inline diff is clicked", () => {
+    const onOpen = vi.fn();
+    renderNode({
+      ...data,
+      onOpenSuggestion: onOpen,
+      suggestion: suggestion({
+        kind: "modified",
+        changes: [{ label: "column", before: '"name"', after: '"age"', beforeShort: '"name"', afterShort: '"age"' }],
+      }),
+    });
+    fireEvent.click(inlineBlock());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the suggestion when a ghost is clicked", () => {
+    const onOpen = vi.fn();
+    const { container } = renderNode({
+      ...data,
+      ghost: true,
+      onOpenSuggestion: onOpen,
+      suggestion: suggestion({ kind: "added" }),
+    });
+    fireEvent.click(container.querySelector(".group") as HTMLElement);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a removed operator as will be removed, with its tag", () => {
+    renderNode({
+      ...data,
+      suggestion: suggestion({ kind: "removed", rationales: ["Unused"], tag: "#5" }),
+    });
     expect(screen.getByText("Will be removed")).toBeInTheDocument();
+    expect(screen.getByText("#5")).toBeInTheDocument();
     expect(screen.getByText("Unused")).toBeInTheDocument();
   });
 

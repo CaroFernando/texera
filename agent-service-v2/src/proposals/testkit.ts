@@ -17,6 +17,8 @@ import type { ProposalChatPort } from "../chat/system";
 import type { AgentContext } from "../collab/server";
 import { createProposalService, type ProposalService } from "./service";
 import { createMemoryProposalRepo, type ProposalRepo } from "./repo";
+import { createDraftBoard } from "./draft-board";
+import type { DraftBoard } from "./port";
 import type { WorkflowWriter, WriteResult } from "./writer";
 
 export const WID = 42;
@@ -118,6 +120,7 @@ export function fakeWriter(state: FakeWorkflowState) {
 export interface Harness {
   service: ProposalService;
   repo: ProposalRepo;
+  drafts: DraftBoard;
   texera: ReturnType<typeof fakeWorkflowTexera>;
   writer: ReturnType<typeof fakeWriter>;
   ledger: ChangeStore;
@@ -160,6 +163,7 @@ export function harness(content?: WorkflowContent): Harness {
   const repo = createMemoryProposalRepo();
   const ledgerStore = createMemoryChangeStore();
   const collabState = { rooms: new Map() } as unknown as Pick<CollabState, "rooms">;
+  const drafts = createDraftBoard({ hub, now: () => clock.now, throttleMs: 300 });
   const service = createProposalService({
     repo,
     writer: writer.writer,
@@ -168,11 +172,13 @@ export function harness(content?: WorkflowContent): Harness {
     texera: texera.texera,
     collabState,
     ledger: ledgerStore,
+    drafts,
     now: () => clock.now,
   });
   return {
     service,
     repo,
+    drafts,
     texera,
     writer,
     ledger: ledgerStore,

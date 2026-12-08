@@ -17,6 +17,7 @@ export function makeMessage(overrides: Partial<Message> & { id: string }): Messa
     createdAt: "2026-01-01T00:00:00.000Z",
     editedAt: null,
     deletedAt: null,
+    shared: null,
     ...overrides,
   };
 }
@@ -25,6 +26,8 @@ export function makeChat(overrides: Partial<Chat> & { id: string }): Chat {
   return {
     wid: 7,
     title: "general",
+    visibility: "group",
+    ownerUid: null,
     archived: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     lastMessageAt: null,

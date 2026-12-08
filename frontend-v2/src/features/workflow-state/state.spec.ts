@@ -3,6 +3,7 @@ import type { WorkflowAgentState } from "@texera-v2/protocol";
 import { describe, expect, it } from "vitest";
 import {
   activeAnnotations,
+  activeDrafts,
   agentStateKey,
   applyWorkflowFrame,
   isWorkflowFrame,
@@ -10,9 +11,11 @@ import {
   pendingProposals,
   proposalById,
   putAnnotation,
+  putDraft,
   putProposal,
+  removeDraft,
 } from "./state";
-import { makeAnnotation, makeLock, makeProposal, makeState } from "./test-fixtures";
+import { makeAnnotation, makeDraft, makeLock, makeProposal, makeState } from "./test-fixtures";
 
 function seeded(state: WorkflowAgentState = makeState()): QueryClient {
   const qc = new QueryClient();
@@ -23,6 +26,13 @@ function seeded(state: WorkflowAgentState = makeState()): QueryClient {
 const cached = (qc: QueryClient) => qc.getQueryData<WorkflowAgentState>(agentStateKey(7))!;
 
 describe("isWorkflowFrame", () => {
+  it("recognises the workflow frame families, live drafts included", () => {
+    expect(isWorkflowFrame({ type: "draft.updated", topic: "workflow:7", draft: makeDraft({ turnId: "t1" }) })).toBe(
+      true,
+    );
+    expect(isWorkflowFrame({ type: "draft.cleared", topic: "workflow:7", wid: 7, turnId: "t1" })).toBe(true);
+  });
+
   it("recognises the five workflow frame families", () => {
     expect(
       isWorkflowFrame({ type: "proposal.created", topic: "workflow:7", proposal: makeProposal({ id: "p" }) }),
@@ -168,5 +178,87 @@ describe("selectors", () => {
     const before = makeState();
     putProposal(before, makeProposal({ id: "x" }));
     expect(before.proposals).toEqual([]);
+  });
+});
+
+describe("live drafts", () => {
+  it("putDraft inserts a draft and replaces the draft of the same turn", () => {
+    let state = putDraft(makeState(), makeDraft({ turnId: "t1", updatedAt: "2026-01-01T00:00:01.000Z" }));
+    state = putDraft(state, makeDraft({ turnId: "t2", updatedAt: "2026-01-01T00:00:02.000Z" }));
+    state = putDraft(state, makeDraft({ turnId: "t1", updatedAt: "2026-01-01T00:00:03.000Z" }));
+    expect(state.drafts.map(d => d.turnId)).toEqual(["t1", "t2"]);
+    expect(state.drafts[0]?.updatedAt).toBe("2026-01-01T00:00:03.000Z");
+  });
+
+  it("removeDraft removes the draft of a turn and leaves the others", () => {
+    const state = makeState({ drafts: [makeDraft({ turnId: "t1" }), makeDraft({ turnId: "t2" })] });
+    expect(removeDraft(state, "t1").drafts.map(d => d.turnId)).toEqual(["t2"]);
+    expect(removeDraft(state, "unknown").drafts).toHaveLength(2);
+  });
+
+  it("activeDrafts lists the drafts oldest first without changing the state", () => {
+    const state = makeState({
+      drafts: [
+        makeDraft({ turnId: "new", updatedAt: "2026-01-01T00:00:05.000Z" }),
+        makeDraft({ turnId: "old", updatedAt: "2026-01-01T00:00:01.000Z" }),
+      ],
+    });
+    expect(activeDrafts(state).map(d => d.turnId)).toEqual(["old", "new"]);
+    expect(state.drafts.map(d => d.turnId)).toEqual(["new", "old"]);
+    expect(activeDrafts(makeState())).toEqual([]);
+  });
+
+  it("draft.updated upserts the draft of its turn into the cached state", () => {
+    const qc = seeded();
+    applyWorkflowFrame(qc, { type: "draft.updated", topic: "workflow:7", draft: makeDraft({ turnId: "t1" }) });
+    expect(cached(qc).drafts.map(d => d.turnId)).toEqual(["t1"]);
+
+    applyWorkflowFrame(qc, {
+      type: "draft.updated",
+      topic: "workflow:7",
+      draft: makeDraft({ turnId: "t1", updatedAt: "2026-01-01T00:00:09.000Z" }),
+    });
+    expect(cached(qc).drafts).toHaveLength(1);
+    expect(cached(qc).drafts[0]?.updatedAt).toBe("2026-01-01T00:00:09.000Z");
+  });
+
+  it("draft.cleared removes the draft of its turn", () => {
+    const qc = seeded(makeState({ drafts: [makeDraft({ turnId: "t1" }), makeDraft({ turnId: "t2" })] }));
+    applyWorkflowFrame(qc, { type: "draft.cleared", topic: "workflow:7", wid: 7, turnId: "t1" });
+    expect(cached(qc).drafts.map(d => d.turnId)).toEqual(["t2"]);
+  });
+
+  it("proposal.created drops the draft of the same turn", () => {
+    const qc = seeded(makeState({ drafts: [makeDraft({ turnId: "t1" }), makeDraft({ turnId: "t2" })] }));
+    applyWorkflowFrame(qc, {
+      type: "proposal.created",
+      topic: "workflow:7",
+      proposal: makeProposal({ id: "p1", turnId: "t1" }),
+    });
+    expect(cached(qc).proposals.map(p => p.id)).toEqual(["p1"]);
+    expect(cached(qc).drafts.map(d => d.turnId)).toEqual(["t2"]);
+  });
+
+  it("proposal.updated keeps drafts", () => {
+    const qc = seeded(makeState({ drafts: [makeDraft({ turnId: "t1" })] }));
+    applyWorkflowFrame(qc, {
+      type: "proposal.updated",
+      topic: "workflow:7",
+      proposal: makeProposal({ id: "p1", turnId: "t1" }),
+    });
+    expect(cached(qc).drafts.map(d => d.turnId)).toEqual(["t1"]);
+  });
+
+  it("ignores draft frames for a workflow whose state is not cached, and for other workflows", () => {
+    const qc = seeded();
+    applyWorkflowFrame(qc, { type: "draft.updated", topic: "workflow:8", draft: makeDraft({ turnId: "t1", wid: 8 }) });
+    expect(cached(qc).drafts).toEqual([]);
+
+    const empty = new QueryClient();
+    applyWorkflowFrame(empty, { type: "draft.updated", topic: "workflow:7", draft: makeDraft({ turnId: "t1" }) });
+    expect(empty.getQueryData(agentStateKey(7))).toBeUndefined();
+
+    applyWorkflowFrame(qc, { type: "draft.cleared", topic: "workflow:8", wid: 8, turnId: "t1" });
+    expect(cached(qc).drafts).toEqual([]);
   });
 });

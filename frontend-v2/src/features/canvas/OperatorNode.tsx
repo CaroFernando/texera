@@ -4,7 +4,7 @@ import { AlertCircle, AlertTriangle, Box, Info, Lock, MessageSquareText, Play } 
 import type { Annotation } from "@texera-v2/protocol";
 import { cn } from "@/components/ui/cn";
 import type { OperatorFlowNode } from "./flow-mapping";
-import type { PreviewItem, PreviewKind } from "./preview-mapping";
+import type { PreviewKind, SuggestionItem } from "./preview-mapping";
 import type { RunBadge, RunTone } from "./run-stats";
 
 /** Operator icon from /operator_images; falls back to a generic glyph when the PNG is missing. */
@@ -29,30 +29,39 @@ function portTop(index: number, count: number): CSSProperties {
   return { top: `${((index + 1) / (count + 1)) * 100}%` };
 }
 
-const PREVIEW_TAG: Record<PreviewKind, string> = {
-  added: "Proposed",
-  modified: "Changed",
-  removed: "Will be removed",
-};
-const PREVIEW_TAG_CLASS: Record<PreviewKind, string> = {
-  added: "bg-agent-soft text-agent",
-  modified: "bg-lock-soft text-lock",
-  removed: "bg-err/10 text-err",
-};
 const PREVIEW_TITLE: Record<PreviewKind, string> = {
-  added: "Proposed operator",
-  modified: "Proposed change",
-  removed: "Proposed removal",
+  added: "Suggested operator",
+  modified: "Suggested change",
+  removed: "Suggested removal",
 };
+/** Max characters of a property value in the inline diff; the full value is in the title. */
+const INLINE_VALUE_LENGTH = 24;
+const INLINE_ROWS = 3;
 
-/** Hover card for a preview item: rationale and the property diff (old → new). */
-function PreviewTooltip({ preview }: { preview: PreviewItem }) {
+function truncateValue(text: string, max = INLINE_VALUE_LENGTH): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** "+N more suggestion(s)" chip for an item several suggestions touch. */
+function MoreChip({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span className="rounded bg-surface px-1 text-[10px] font-medium whitespace-nowrap text-ink-2 ring-1 ring-line">
+      +{count} more suggestion{count === 1 ? "" : "s"}
+    </span>
+  );
+}
+
+/** Hover card for a suggestion item: rationale and the property diff (old → new). */
+function PreviewTooltip({ preview }: { preview: SuggestionItem }) {
   return (
     <div
       role="tooltip"
       className="pointer-events-none absolute top-0 left-[72px] z-20 hidden w-[240px] flex-col gap-1.5 rounded-lg border border-line bg-raised p-2.5 text-[11px] text-ink shadow-lg group-hover:flex"
     >
-      <div className="font-semibold">{PREVIEW_TITLE[preview.kind]}</div>
+      <div className="font-semibold">
+        {PREVIEW_TITLE[preview.kind]} · {preview.tag}
+      </div>
       {preview.rationales.map((r, i) => (
         <p key={i} className="whitespace-pre-wrap text-ink-2">
           {r}
@@ -69,6 +78,50 @@ function PreviewTooltip({ preview }: { preview: PreviewItem }) {
         </ul>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Inline diff under a modified operator, always visible: up to three `label: old → new` rows, then "+N more changes".
+ * Click opens the suggestion.
+ */
+function InlineDiff({ item, onOpen }: { item: SuggestionItem; onOpen?: () => void }) {
+  const shown = item.changes.slice(0, INLINE_ROWS);
+  const more = item.changes.length - shown.length;
+  return (
+    <button
+      type="button"
+      onClick={e => {
+        e.stopPropagation();
+        onOpen?.();
+      }}
+      onPointerDown={e => e.stopPropagation()}
+      disabled={!onOpen}
+      aria-label={`Suggested change by ${item.agentName} (${item.tag})`}
+      className="nodrag nopan absolute top-[108px] left-1/2 z-10 flex w-[200px] -translate-x-1/2 cursor-pointer flex-col gap-1 rounded-md border border-lock bg-surface p-1.5 text-left shadow-sm disabled:cursor-default"
+    >
+      <span className="flex items-center justify-between gap-1">
+        <span className="rounded bg-lock-soft px-1 text-[10px] font-semibold text-lock">{item.tag}</span>
+        <MoreChip count={item.moreCount} />
+      </span>
+      <ul className="flex flex-col gap-0.5 font-mono text-[10px] text-ink">
+        {shown.map(c => (
+          <li key={c.label} className="flex min-w-0 flex-col">
+            <span className="truncate text-ink-2">{c.label}</span>
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate text-err line-through" title={c.before}>
+                {truncateValue(c.beforeShort)}
+              </span>
+              <span className="shrink-0 text-ink-3">→</span>
+              <span className="min-w-0 truncate text-ok" title={c.after}>
+                {truncateValue(c.afterShort)}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {more > 0 ? <span className="text-[10px] text-ink-3">+{more} more changes</span> : null}
+    </button>
   );
 }
 
@@ -208,9 +261,10 @@ function AnnotationMarker({ displayName, annotations, onOpenMessage, onResolve }
 export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   const remote = data.remoteSelections;
   const remoteColor = remote[0]?.color;
-  const preview = data.preview;
-  const previewKind = preview?.kind;
+  const suggestion = data.suggestion;
+  const previewKind = suggestion?.kind;
   const ghost = data.ghost === true;
+  const draft = suggestion?.draft === true;
   const outline = selected
     ? "0 0 0 2px var(--color-agent)"
     : previewKind === "modified"
@@ -229,17 +283,15 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   const lockTitle = data.lock ? `Texera is editing this (${data.lock.holderLabel})` : undefined;
   const annotations = !ghost && data.annotations && data.annotations.length > 0 ? data.annotations : null;
   const run = data.run;
-  // Run tone colors the border unless a proposal preview already styles it.
+  // Run tone colors the border unless a suggestion already styles it.
   const runBorder = run && !previewKind ? RUN_BORDER[run.tone] : undefined;
+  const openable = suggestion && data.onOpenSuggestion ? data.onOpenSuggestion : undefined;
 
   return (
     <div
-      className={cn(
-        "group relative h-[60px] w-[60px]",
-        data.disabled && "opacity-50",
-        previewKind === "added" && "opacity-70",
-        previewKind === "removed" && "opacity-50",
-      )}
+      className={cn("group relative h-[60px] w-[60px]", data.disabled && "opacity-50", ghost && "cursor-pointer")}
+      style={data.dimmed ? { opacity: 0.25 } : undefined}
+      onClick={ghost && openable ? () => openable() : undefined}
     >
       <div className="pointer-events-none absolute -top-[18px] left-1/2 -translate-x-1/2 text-[10px] whitespace-nowrap text-ink-3">
         {data.typeLabel}
@@ -259,10 +311,13 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           "grid h-[60px] w-[60px] place-items-center rounded-[var(--op-radius)] border-2 transition-[background-color,box-shadow]",
           runBorder ?? borderClass,
           selected ? "bg-agent-soft" : "bg-surface hover:bg-paper",
+          ghost && draft && "tx-suggestion-draft",
         )}
         style={{ boxShadow: outline }}
       >
-        <OperatorIcon key={data.operatorType} operatorType={data.operatorType} size={35} />
+        <span className={cn("grid place-items-center", ghost && "opacity-70")}>
+          <OperatorIcon key={data.operatorType} operatorType={data.operatorType} size={35} />
+        </span>
       </div>
 
       {data.inputPorts.map((id, i) => (
@@ -325,18 +380,30 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
         />
       ) : null}
 
-      {previewKind ? (
-        <div
-          className={cn(
-            "pointer-events-none absolute top-[88px] left-1/2 -translate-x-1/2 rounded px-1.5 text-[10px] font-semibold whitespace-nowrap",
-            PREVIEW_TAG_CLASS[previewKind],
-          )}
-        >
-          {PREVIEW_TAG[previewKind]}
+      {/* Ghost: who suggested it, from where. Removed: the tag, with the suggestion's number. */}
+      {ghost && suggestion ? (
+        <div className="pointer-events-none absolute top-[88px] left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
+          <span className="rounded bg-agent-soft px-1.5 text-[10px] font-semibold whitespace-nowrap text-agent">
+            {`+ suggested by ${suggestion.agentName} · ${suggestion.tag}`}
+          </span>
+          {suggestion.originLabel ? (
+            <span className="text-[10px] whitespace-nowrap text-ink-3">{suggestion.originLabel}</span>
+          ) : null}
+          <MoreChip count={suggestion.moreCount} />
         </div>
       ) : null}
 
-      {preview ? <PreviewTooltip preview={preview} /> : null}
+      {!ghost && previewKind === "removed" && suggestion ? (
+        <div className="pointer-events-none absolute top-[88px] left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap">
+          <span className="rounded bg-err/10 px-1.5 text-[10px] font-semibold text-err">Will be removed</span>
+          <span className="text-[10px] text-ink-2">{suggestion.tag}</span>
+          <MoreChip count={suggestion.moreCount} />
+        </div>
+      ) : null}
+
+      {!ghost && previewKind === "modified" && suggestion ? <InlineDiff item={suggestion} onOpen={openable} /> : null}
+
+      {suggestion ? <PreviewTooltip preview={suggestion} /> : null}
 
       {run ? (
         <div className="group absolute top-[86px] left-1/2 -translate-x-1/2 rounded bg-surface/90 px-1.5 font-mono text-[10px] whitespace-nowrap text-ink-2">

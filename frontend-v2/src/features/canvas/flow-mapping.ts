@@ -1,7 +1,7 @@
 import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { Annotation, OperatorLink, PortDescription } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
-import type { PreviewItem } from "./preview-mapping";
+import type { SuggestionItem } from "./preview-mapping";
 import type { RunBadge } from "./run-stats";
 
 export const OPERATOR_NODE_TYPE = "operator";
@@ -24,10 +24,14 @@ export interface OperatorNodeData extends Record<string, unknown> {
   /** Comment threads on this operator (Figma-style pin). */
   pin?: CommentPin;
   onOpenPin?: () => void;
-  /** Preview overlay: an operator the proposal adds (drawn as a ghost, not editable). */
+  /** Suggestion overlay: an operator a suggestion adds (drawn as a ghost, not editable). */
   ghost?: boolean;
-  /** Preview overlay change for this operator (added, modified or removed by the proposal). */
-  preview?: PreviewItem;
+  /** Suggestion overlay for this operator: the newest suggestion that adds, changes or removes it. */
+  suggestion?: SuggestionItem;
+  /** Click on a ghost or on the inline diff: open the suggestion. */
+  onOpenSuggestion?: () => void;
+  /** Focus mode: this operator is outside the focused suggestion. */
+  dimmed?: boolean;
   /** Lock held by an agent proposal or turn; the operator cannot be deleted or re-linked. */
   lock?: LockBadge;
   /** Draft and active annotations on this operator. */

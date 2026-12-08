@@ -6,6 +6,20 @@ import { CommandSchema } from "./commands";
 
 /* ------------------------------------------------------------ proposals ------------------------------------------------------------ */
 
+/**
+ * Where a proposal (or a live draft) was asked for (spec 11): a group chat, or one person's private chat with the
+ * agent. The canvas labels private ones "from <ownerName>'s private chat"; only the owner can open that chat.
+ */
+export const ProposalOriginSchema = z.object({
+  chatVisibility: z.enum(["group", "private"]),
+  /** Owner of the private chat; null for group chats. */
+  ownerName: z.string().nullable(),
+  /** Owner's uid (absent on proposals made before it was recorded). */
+  ownerUid: z.number().int().nullable().optional(),
+});
+export type ProposalOrigin = z.infer<typeof ProposalOriginSchema>;
+export const GROUP_ORIGIN: ProposalOrigin = { chatVisibility: "group", ownerName: null };
+
 export const ProposalStatusSchema = z.enum(["pending", "accepted", "rejected", "stale", "superseded", "reverted"]);
 export type ProposalStatus = z.infer<typeof ProposalStatusSchema>;
 
@@ -34,8 +48,30 @@ export const ProposalSchema = z.object({
   createdAt: z.string(),
   /** Short sequence number per workflow ("proposal #4"). */
   number: z.number().int(),
+  /** Group chat or private chat (spec 11). Older proposals: group. */
+  origin: ProposalOriginSchema.default(GROUP_ORIGIN),
 });
 export type Proposal = z.infer<typeof ProposalSchema>;
+
+/**
+ * The edits an agent turn has drafted so far, while the turn is still running (task P1, "live drafting"). Shown on
+ * the canvas like a pending proposal with a "drafting…" tag. Not persisted: it lives in agent-service-v2's memory and
+ * is replaced by the proposal (or dropped) when the turn ends.
+ */
+export const AgentDraftSchema = z.object({
+  wid: z.number().int(),
+  turnId: z.string(),
+  chatId: z.string(),
+  agent: z.object({ handle: z.string(), name: z.string() }),
+  requestedBy: z.object({ uid: z.number().int(), name: z.string() }),
+  origin: ProposalOriginSchema,
+  /** Commands drafted so far, already laid out with layoutAddedOperators against the turn's base content. */
+  commands: z.array(CommandSchema),
+  updatedAt: z.string(),
+  /** When the turn's first draft update was seen (set by the board); stable order for concurrent drafts. */
+  startedAt: z.string().optional(),
+});
+export type AgentDraft = z.infer<typeof AgentDraftSchema>;
 
 export const isProposalOpen = (s: ProposalStatus) => s === "pending";
 
@@ -127,6 +163,8 @@ export const WorkflowAgentStateSchema = z.object({
   /** Draft and active annotations. */
   annotations: z.array(AnnotationSchema),
   settings: AutonomySettingsSchema,
+  /** Drafts of agent turns still running on this workflow (live drafting, task P1). */
+  drafts: z.array(AgentDraftSchema).default([]),
   /** Whether the caller may accept proposals / change settings. */
   canWrite: z.boolean(),
 });
@@ -138,4 +176,8 @@ export type WorkflowFrame =
   | { type: "lock.acquired"; topic: string; lock: Lock }
   | { type: "lock.released"; topic: string; wid: number; operatorId: string }
   | { type: "annotation.created" | "annotation.updated"; topic: string; annotation: Annotation }
-  | { type: "settings.updated"; topic: string; wid: number; settings: AutonomySettings };
+  | { type: "settings.updated"; topic: string; wid: number; settings: AutonomySettings }
+  /** A running turn's draft changed (sent at most every ~300 ms per turn). */
+  | { type: "draft.updated"; topic: string; draft: AgentDraft }
+  /** A turn's draft ended: it became a proposal (proposal.created follows/precedes) or was dropped. */
+  | { type: "draft.cleared"; topic: string; wid: number; turnId: string };

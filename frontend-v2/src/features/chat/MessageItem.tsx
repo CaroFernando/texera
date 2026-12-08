@@ -1,16 +1,18 @@
 import { useState, type ReactNode } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { partsText } from "@texera-v2/protocol";
-import { MoreHorizontal, MessageSquare } from "lucide-react";
+import { Check, MoreHorizontal, MessageSquare, Share2 } from "lucide-react";
 import { isAgentActive } from "@texera-v2/protocol";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
+import { FOCUS_FLASH_CLASS } from "./focus-message";
 import { formatTime } from "./format";
 import { AgentSteps } from "./AgentSteps";
 import { AgentText } from "./AgentText";
 import { agentErrorText } from "./agent-errors";
 import { OperatorChip, Parts, type OperatorHandlers } from "./Parts";
+import { SharedMessage } from "./SharedMessage";
 
 const QUICK_REACTIONS = ["👍", "💡", "👀"] as const;
 
@@ -33,6 +35,14 @@ export interface MessageItemProps extends OperatorHandlers {
   showAnchor?: boolean;
   /** Show the "N replies" row for thread roots. Default true. */
   showThreadSummary?: boolean;
+  /** Done agent replies: offers "Share to #channel". Called with the message id; the caller posts the copy. */
+  onShare?: (messageId: string) => void;
+  /** Channel name in the share label. Default "general". */
+  shareTargetName?: string;
+  /** Set once this reply has been shared: the share action shows "Shared" and is disabled. */
+  shared?: boolean;
+  /** Highlighted after a "scroll to" (see useFocusFlash). */
+  flashing?: boolean;
 }
 
 export function MessageItem({
@@ -51,11 +61,29 @@ export function MessageItem({
   renderRun,
   showAnchor = true,
   showThreadSummary = true,
+  onShare,
+  shareTargetName = "general",
+  shared = false,
+  flashing = false,
 }: MessageItemProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const handlers: OperatorHandlers = { operatorName, onHoverOperators, onSelectOperator };
+
+  if (message.shared) {
+    return (
+      <SharedMessage
+        message={message}
+        flashing={flashing}
+        operatorName={operatorName}
+        onHoverOperators={onHoverOperators}
+        onSelectOperator={onSelectOperator}
+        renderProposal={renderProposal}
+        renderRun={renderRun}
+      />
+    );
+  }
 
   if (message.author.kind === "system") {
     return (
@@ -76,6 +104,7 @@ export function MessageItem({
   const canEdit = isOwn && !deleted && onEdit !== undefined;
   const canDelete = isOwn && !deleted && onDelete !== undefined;
   const showMenu = canEdit || canDelete;
+  const canShare = isAgent && !deleted && agentMeta?.status === "done" && onShare !== undefined;
 
   const startEdit = () => {
     setDraft(partsText(message.parts));
@@ -99,6 +128,7 @@ export function MessageItem({
         "group relative flex gap-2.5 px-4 hover:bg-paper/60",
         compact ? "py-0.5" : "mt-2 py-1.5",
         pending && "opacity-60",
+        flashing && FOCUS_FLASH_CLASS,
       )}
     >
       {compact ? (
@@ -246,6 +276,17 @@ export function MessageItem({
               {e}
             </button>
           ))}
+          {canShare && (
+            <button
+              type="button"
+              disabled={shared}
+              onClick={() => onShare(message.id)}
+              className="flex h-6 cursor-pointer items-center gap-1 rounded px-1.5 text-[12px] text-ink-2 hover:bg-paper hover:text-ink disabled:cursor-default disabled:opacity-70"
+            >
+              {shared ? <Check size={12} /> : <Share2 size={12} />}
+              {shared ? "Shared" : `Share to #${shareTargetName}`}
+            </button>
+          )}
           {onOpenThread && (
             <button
               type="button"

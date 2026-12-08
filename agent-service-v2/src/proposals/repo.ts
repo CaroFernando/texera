@@ -4,7 +4,9 @@ import {
   type AutonomySettings,
   type Command,
   type Lock,
+  GROUP_ORIGIN,
   type Proposal,
+  type ProposalOrigin,
   type ProposalStatus,
   type WorkflowContent,
 } from "@texera-v2/protocol";
@@ -43,6 +45,8 @@ export interface NewProposal {
   draftContent: WorkflowContent | null;
   mode: "propose" | "auto";
   status: ProposalStatus;
+  /** Group or private chat (spec 11). */
+  origin: ProposalOrigin;
   createdAt: Date;
 }
 
@@ -169,6 +173,7 @@ export function createMemoryProposalRepo(): ProposalRepo {
         appliedRevisions: null,
         status: input.status,
         mode: input.mode,
+        origin: copy(input.origin),
         conflicts: [],
         decidedBy: null,
         decidedAt: null,
@@ -358,7 +363,8 @@ type ProposalRow = typeof proposal.$inferSelect;
 type LockRow = typeof operatorLock.$inferSelect;
 type AnnotationRow = typeof annotation.$inferSelect;
 
-function toProposal(row: ProposalRow): ProposalRecord {
+/** Maps a proposal row to the record. Exported for the tests of legacy rows. */
+export function toProposal(row: ProposalRow): ProposalRecord {
   return {
     id: row.id,
     wid: row.wid,
@@ -375,6 +381,8 @@ function toProposal(row: ProposalRow): ProposalRecord {
     appliedRevisions: (row.appliedRevisions as Record<string, string> | null) ?? null,
     status: row.status as ProposalStatus,
     mode: row.mode as "propose" | "auto",
+    // Rows written before private chats have no origin: they are group proposals.
+    origin: (row.origin as ProposalOrigin | null) ?? GROUP_ORIGIN,
     conflicts: row.conflicts as Proposal["conflicts"],
     decidedBy:
       row.decidedByUid !== null && row.decidedByName !== null
@@ -445,6 +453,7 @@ export function createDrizzleProposalRepo(db: Db): ProposalRepo {
             draftContent: input.draftContent,
             mode: input.mode,
             status: input.status,
+            origin: input.origin,
             createdAt: input.createdAt,
           })
           .returning();

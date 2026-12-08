@@ -31,20 +31,21 @@ describe("ProposalCard", () => {
     expect(screen.getByText("Keep only adults")).toBeInTheDocument();
   });
 
-  it("offers Accept, Reject and preview while pending", async () => {
+  it("offers Accept, Reject and Focus on canvas while pending", async () => {
     const user = userEvent.setup();
-    const props = renderCard({ onPreview: vi.fn(), onKeep: vi.fn() });
+    const props = renderCard({ onFocus: vi.fn(), onKeep: vi.fn() });
     await user.click(screen.getByRole("button", { name: "Accept" }));
     await user.click(screen.getByRole("button", { name: "Reject" }));
     expect(props.onAccept).toHaveBeenCalledTimes(1);
     expect(props.onReject).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Keep locks" }));
     expect(props.onKeep).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Focus on canvas" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("toggles the canvas preview and shows its state", async () => {
+  it("toggles focus on the canvas and shows its state, without suggesting a click is needed to see it", async () => {
     const user = userEvent.setup();
-    const onPreview = vi.fn();
+    const onFocus = vi.fn();
     const { unmount } = render(
       <ProposalCard
         proposal={makeProposal()}
@@ -54,12 +55,13 @@ describe("ProposalCard", () => {
         onReject={vi.fn()}
         onRevert={vi.fn()}
         onRedo={vi.fn()}
-        onPreview={onPreview}
-        previewing={false}
+        onFocus={onFocus}
+        focused={false}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Preview on canvas" }));
-    expect(onPreview).toHaveBeenCalledWith(true);
+    await user.click(screen.getByRole("button", { name: "Focus on canvas" }));
+    expect(onFocus).toHaveBeenCalledWith(true);
+    expect(screen.queryByText(/preview/i)).toBeNull();
     unmount();
     render(
       <ProposalCard
@@ -70,13 +72,23 @@ describe("ProposalCard", () => {
         onReject={vi.fn()}
         onRevert={vi.fn()}
         onRedo={vi.fn()}
-        onPreview={onPreview}
-        previewing
+        onFocus={onFocus}
+        focused
       />,
     );
-    expect(screen.getByRole("button", { name: "Hide preview" })).toHaveAttribute("aria-pressed", "true");
-    await user.click(screen.getByRole("button", { name: "Hide preview" }));
-    expect(onPreview).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole("button", { name: "Focus on canvas" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Focus on canvas" }));
+    expect(onFocus).toHaveBeenLastCalledWith(false);
+  });
+
+  it("labels a proposal made in someone's private chat with its owner", () => {
+    renderCard({}, makeProposal({ origin: { chatVisibility: "private", ownerName: "Ben Lee" } }));
+    expect(screen.getByText("from Ben Lee's private chat")).toBeInTheDocument();
+  });
+
+  it("has no private label for group proposals", () => {
+    renderCard();
+    expect(screen.queryByText(/private chat/)).toBeNull();
   });
 
   it("hides actions and explains who can accept when the viewer cannot act", () => {

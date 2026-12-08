@@ -1,5 +1,5 @@
 import type { Proposal } from "@texera-v2/protocol";
-import { AlertTriangle, Check, Eye, EyeOff, Undo2, Wand2 } from "lucide-react";
+import { AlertTriangle, Check, Crosshair, Lock, Undo2, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { Spinner } from "@/components/ui/spinner";
@@ -27,9 +27,9 @@ export interface ProposalCardProps {
   onRedo: () => void;
   /** Renews the locks of a pending proposal. */
   onKeep?: () => void;
-  /** Shows or hides the ghost preview on the canvas. */
-  onPreview?: (on: boolean) => void;
-  previewing?: boolean;
+  /** Focus toggle: the canvas centers on this proposal's operators and highlights them. Shown while pending. */
+  onFocus?: (on: boolean) => void;
+  focused?: boolean;
   onHoverOperators?: (operatorIds: string[]) => void;
 }
 
@@ -55,8 +55,8 @@ export function ProposalCard({
   onRevert,
   onRedo,
   onKeep,
-  onPreview,
-  previewing = false,
+  onFocus,
+  focused = false,
   onHoverOperators,
 }: ProposalCardProps) {
   const { status } = proposal;
@@ -76,12 +76,18 @@ export function ProposalCard({
     >
       <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">
         <Wand2 size={13} className="text-agent" aria-hidden="true" />
-        {`Proposal #${proposal.number}`}
+        <span className="whitespace-nowrap">{`Proposal #${proposal.number}`}</span>
         <span className={cn("ml-auto rounded-full px-2 py-0.5 text-[10.5px] font-medium", STATUS_CLASS[status])}>
           {PROPOSAL_STATUS_LABEL[status]}
         </span>
       </div>
       <div className="mt-1 text-[13px] font-medium text-ink">{proposal.title}</div>
+      {proposal.origin.chatVisibility === "private" && (
+        <div className="mt-0.5 flex items-center gap-1 text-[11.5px] text-ink-3">
+          <Lock size={11} aria-hidden="true" />
+          {proposal.origin.ownerName ? `from ${proposal.origin.ownerName}'s private chat` : "from a private chat"}
+        </div>
+      )}
 
       <ol className="mt-2 space-y-1.5">
         {proposal.commands.map((cmd, i) => {
@@ -121,11 +127,11 @@ export function ProposalCard({
           )}
         </div>
       )}
-      {status === "pending" && onPreview && (
+      {status === "pending" && onFocus && (
         <div className="mt-2">
-          <Button size="sm" variant="ghost" aria-pressed={previewing} onClick={() => onPreview(!previewing)}>
-            {previewing ? <EyeOff size={13} /> : <Eye size={13} />}
-            {previewing ? "Hide preview" : "Preview on canvas"}
+          <Button size="sm" variant="ghost" aria-pressed={focused} onClick={() => onFocus(!focused)}>
+            <Crosshair size={13} aria-hidden="true" />
+            Focus on canvas
           </Button>
         </div>
       )}

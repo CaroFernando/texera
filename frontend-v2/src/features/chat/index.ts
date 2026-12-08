@@ -1,6 +1,8 @@
 export { ChannelHeader } from "./ChannelHeader";
 export { validateChannelTitle } from "./channel-title";
 export { ChannelView } from "./ChannelView";
+export { PrivateChatIntro, PRIVATE_COMPOSER_PLACEHOLDER } from "./PrivateChatIntro";
+export { SharedMessage } from "./SharedMessage";
 export { Composer } from "./Composer";
 export { MessageItem } from "./MessageItem";
 export { DaySeparator, MessageList } from "./MessageList";

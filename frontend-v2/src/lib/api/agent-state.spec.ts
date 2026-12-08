@@ -1,5 +1,5 @@
-import { DEFAULT_AUTONOMY } from "@texera-v2/protocol";
-import { makeAnnotation, makeProposal, makeState } from "@/features/workflow-state/test-fixtures";
+import { DEFAULT_AUTONOMY, GROUP_ORIGIN } from "@texera-v2/protocol";
+import { makeAnnotation, makeDraft, makeProposal, makeState } from "@/features/workflow-state/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSession } from "../session";
 import { jsonResponse } from "../test-utils";
@@ -43,6 +43,28 @@ describe("agent state API", () => {
     expect(call(fetchMock)[1].method).toBe("GET");
     expect(state.proposals[0]?.id).toBe("p1");
     expect(state.settings).toEqual(DEFAULT_AUTONOMY);
+  });
+
+  it("keeps the live drafts of the state", async () => {
+    stubFetch(jsonResponse(makeState({ drafts: [makeDraft({ turnId: "t7" })] })));
+    const state = await getAgentState(7);
+    expect(state.drafts.map(d => d.turnId)).toEqual(["t7"]);
+  });
+
+  it("parses an old state without drafts or proposal origins", async () => {
+    const { drafts: _d, ...legacyState } = makeState();
+    const { origin: _o, ...legacyProposal } = makeProposal({ id: "p1" });
+    stubFetch(jsonResponse({ ...legacyState, proposals: [legacyProposal] }));
+    const state = await getAgentState(7);
+    expect(state.drafts).toEqual([]);
+    expect(state.proposals[0]?.origin).toEqual(GROUP_ORIGIN);
+  });
+
+  it("keeps the origin of a private-chat proposal", async () => {
+    const origin = { chatVisibility: "private" as const, ownerName: "bob" };
+    stubFetch(jsonResponse(makeState({ proposals: [makeProposal({ id: "p1", origin })] })));
+    const state = await getAgentState(7);
+    expect(state.proposals[0]?.origin).toEqual(origin);
   });
 
   it("rejects a malformed state with invalid_response", async () => {

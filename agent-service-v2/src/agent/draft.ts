@@ -13,10 +13,13 @@ export class Draft {
   /** Title the model gave the proposal (describeProposal). */
   title: string | undefined;
   private state: WorkflowContent;
+  private readonly onChange: ((commands: Command[]) => void) | undefined;
 
-  constructor(base: WorkflowContent) {
+  /** `onChange` is called after every accepted command, with the commands drafted so far. */
+  constructor(base: WorkflowContent, opts: { onChange?: (commands: Command[]) => void } = {}) {
     this.base = structuredClone(base);
     this.state = structuredClone(base);
+    this.onChange = opts.onChange;
   }
 
   /** The error the command would get, or null when it is valid on top of the draft. */
@@ -29,6 +32,7 @@ export class Draft {
     if (error) return { ok: false, error };
     this.state = applyCommands(this.state, [cmd]).content;
     this.commands.push(cmd);
+    this.onChange?.(this.commands);
     return { ok: true };
   }
 

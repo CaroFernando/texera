@@ -69,6 +69,8 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
   async function checkChat(user: SessionUser, token: string, chatId: string): Promise<{ wid: number }> {
     const chat = await chats.getChat(chatId);
     if (!chat) throw new AttachmentError(404, "Chat not found");
+    // A private chat (spec 11) is its owner's alone; for anyone else it does not exist.
+    if (chat.visibility === "private" && chat.ownerUid !== user.uid) throw new AttachmentError(404, "Chat not found");
     try {
       await access.check(user, token, chat.wid);
     } catch (err) {

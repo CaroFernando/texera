@@ -42,6 +42,7 @@ export function makeProposal(
     decidedAt: null,
     createdAt: localIso(2026, 12, 7, 9, 0),
     number: 4,
+    origin: { chatVisibility: "group", ownerName: null },
     ...overrides,
   };
 }

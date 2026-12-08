@@ -106,6 +106,11 @@ export const MessageSchema = z.object({
   deletedAt: z.string().nullable(),
   /** Agent replies only: turn status, steps, error. */
   agent: AgentMetaSchema.nullable().optional(),
+  /**
+   * System messages created by "Share to #channel" from a private chat (spec 11): who shared it. The parts are a copy
+   * of the shared reply (images dropped); `agent` carries only the shared reply's proposalId / runId so the card shows.
+   */
+  shared: z.object({ byUid: z.number().int(), byName: z.string(), agentName: z.string() }).nullable().optional(),
 });
 export type Message = z.infer<typeof MessageSchema>;
 
@@ -113,10 +118,19 @@ export type Message = z.infer<typeof MessageSchema>;
 export const isAgentActive = (status: AgentTurnStatus | undefined) =>
   status === "queued" || status === "thinking" || status === "working" || status === "streaming";
 
+/** group: everyone with workflow access; private: one person + the agent (spec 11). */
+export const ChatVisibilitySchema = z.enum(["group", "private"]);
+export type ChatVisibility = z.infer<typeof ChatVisibilitySchema>;
+/** Title of every private chat; the UI shows it as "You + Texera". */
+export const PRIVATE_CHAT_TITLE = "You + Texera";
+
 export const ChatSchema = z.object({
   id: z.string(),
   wid: z.number().int(),
   title: z.string(),
+  visibility: ChatVisibilitySchema.default("group"),
+  /** The one human member of a private chat; null for group chats. */
+  ownerUid: z.number().int().nullable().default(null),
   archived: z.boolean(),
   createdAt: z.string(),
   lastMessageAt: z.string().nullable(),
@@ -132,8 +146,19 @@ export const CHAT_TITLE = z
   .max(80)
   .regex(/^[^\s#].*$/, "Titles cannot start with # or a space");
 
-/** GET /api/v2/chats?wid= returns Chat[] (creates "general" on first use). POST /api/v2/chats */
+/**
+ * GET /api/v2/chats?wid= returns Chat[]: the group chats (creates "general" on first use) plus the caller's own private
+ * chat when it exists, never anyone else's. POST /api/v2/chats creates a group chat.
+ */
 export const CreateChatRequestSchema = z.object({ wid: z.number().int().positive(), title: CHAT_TITLE });
+/** POST /api/v2/chats/private → 200 Chat: the caller's private chat with the agent on `wid` (created on first use). */
+export const OpenPrivateChatRequestSchema = z.object({ wid: z.number().int().positive() });
+/**
+ * POST /api/v2/messages/:id/share → 201 Message (the system message in the target chat).
+ * Only the owner of the private chat the message is in; only finished agent replies; the target must be a group chat
+ * of the same workflow that is not archived. 400 otherwise, 404 when the caller can't see the message.
+ */
+export const ShareMessageRequestSchema = z.object({ targetChatId: z.string().uuid() });
 /** PATCH /api/v2/chats/:id */
 export const UpdateChatRequestSchema = z.object({ title: CHAT_TITLE.optional(), archived: z.boolean().optional() });
 

@@ -11,6 +11,8 @@ import {
   ChannelView,
   Composer,
   MessageList,
+  PRIVATE_COMPOSER_PLACEHOLDER,
+  PrivateChatIntro,
   SuggestedPrompts,
   ThreadView,
   TypingIndicator,
@@ -25,6 +27,7 @@ import {
   useEditMessage,
   useMarkRead,
   useSendMessage,
+  useShareMessage,
   useThread,
   useToggleReaction,
 } from "@/features/chat-data";
@@ -63,6 +66,15 @@ export interface ChatPanelProps {
   renderRun?: (runId: string) => ReactNode;
   /** The sender's selected computing unit; sent with messages so agent runs use it. */
   cuid?: number | null;
+  /** The caller's own private chat with the agent, if it exists (spec 11). */
+  privateChat: Chat | null;
+  /** "You + Texera" picked: open (create on first use) the private chat. */
+  onOpenPrivate(): void;
+  /** Where "Share to #…" posts from a private chat (the first group chat). */
+  shareTarget: Chat | null;
+  /** Scroll to and flash this message (a suggestion clicked on the canvas). */
+  focusMessageId?: string | null;
+  onFocusDone?(): void;
 }
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -74,6 +86,8 @@ export function ChatPanel(props: ChatPanelProps) {
       chats={chats}
       currentChatId={activeChatId}
       onSelectChat={onSelectChat}
+      privateChat={props.privateChat}
+      onOpenPrivate={props.onOpenPrivate}
       onCreateChat={title =>
         createChat.mutate(title, {
           onSuccess: c => onSelectChat(c.id),
@@ -176,6 +190,32 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
   const markRead = useMarkRead(activeChatId);
   const { actions, error, clearError } = useMessageActions();
   const mentionable = useMemo(() => props.members.filter(m => m.uid !== meUid), [props.members, meUid]);
+  const isPrivate = props.chats.find(c => c.id === activeChatId)?.visibility === "private";
+  const share = useShareMessage();
+  const [sharedIds, setSharedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [shareError, setShareError] = useState<string | null>(null);
+  const target = props.shareTarget;
+  const onShare =
+    isPrivate && target
+      ? (messageId: string) => {
+          setShareError(null);
+          share.mutate(
+            { messageId, targetChatId: target.id },
+            {
+              onSuccess: () => setSharedIds(prev => new Set([...prev, messageId])),
+              onError: e => setShareError(`Couldn't share${e instanceof Error && e.message ? `: ${e.message}` : "."}`),
+            },
+          );
+        }
+      : undefined;
+
+  // A focused message that is not a channel message (a thread reply): open its thread instead.
+  const { focusMessageId, onOpenThread } = props;
+  const loaded = !channel.isLoading;
+  const inChannel = !!focusMessageId && channel.messages.some(m => m.id === focusMessageId);
+  useEffect(() => {
+    if (focusMessageId && loaded && !inChannel) onOpenThread(focusMessageId);
+  }, [focusMessageId, loaded, inChannel, onOpenThread]);
 
   // Reading the channel clears its unread count.
   const lastId = channel.messages.at(-1)?.id;
@@ -189,7 +229,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
       header={
         <>
           {props.header}
-          <ActionError error={error} onClose={clearError} />
+          <ActionError error={error ?? shareError} onClose={() => (clearError(), setShareError(null))} />
         </>
       }
       list={
@@ -209,6 +249,12 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             hasOlder={channel.hasOlder}
             renderProposal={props.renderProposal}
             renderRun={props.renderRun}
+            onShare={onShare}
+            shareTargetName={target?.title}
+            sharedIds={sharedIds}
+            focusMessageId={inChannel ? focusMessageId : null}
+            onFocusDone={props.onFocusDone}
+            emptyState={isPrivate ? <PrivateChatIntro /> : undefined}
             {...actions}
           />
         )
@@ -222,10 +268,13 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             onAsk={text => {
               void send
                 .mutateAsync({
-                  parts: [
-                    { type: "mention", target: { kind: "agent", handle: AGENTS[0].handle, name: AGENTS[0].name } },
-                    { type: "text", text: ` ${text}` },
-                  ],
+                  // In a private chat every message goes to the agent: no mention needed.
+                  parts: isPrivate
+                    ? [{ type: "text", text }]
+                    : [
+                        { type: "mention", target: { kind: "agent", handle: AGENTS[0].handle, name: AGENTS[0].name } },
+                        { type: "text", text: ` ${text}` },
+                      ],
                   context: messageContext(props),
                 })
                 .catch(() => undefined);
@@ -233,12 +282,15 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
           />
           <Composer
             onUploadImage={upload}
-            members={mentionable}
-            agents={AGENTS}
+            members={isPrivate ? [] : mentionable}
+            agents={isPrivate ? [] : AGENTS}
+            mentions={!isPrivate}
             operators={props.operators}
             selection={props.selection}
             onClearSelection={props.onClearSelection}
-            placeholder="Message the team · @ to mention, # for an operator"
+            placeholder={
+              isPrivate ? PRIVATE_COMPOSER_PLACEHOLDER : "Message the team · @ to mention, # for an operator"
+            }
             onTyping={() => props.sendTyping(activeChatId, null)}
             onSend={parts =>
               send.mutateAsync({
@@ -254,8 +306,11 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
 }
 
 function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
-  const rootId = props.threadRootId!;
-  const thread = useThread(rootId);
+  // May be a reply's id (a focused message): the server answers with its thread, replies go to the real root.
+  const openedId = props.threadRootId!;
+  const thread = useThread(openedId);
+  const rootId = thread.data?.root.id ?? openedId;
+  const isPrivate = props.chats.find(c => c.id === props.activeChatId)?.visibility === "private";
   const send = useSendMessage(props.activeChatId);
   const upload = useImageUpload(props.activeChatId);
   const { actions, error, clearError } = useMessageActions();
@@ -284,14 +339,17 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
           typingNames={typingNames(props.typing, props.activeChatId, rootId)}
           renderProposal={props.renderProposal}
           renderRun={props.renderRun}
+          focusMessageId={props.focusMessageId}
+          onFocusDone={props.onFocusDone}
           {...actions}
           composer={
             <Composer
               onUploadImage={upload}
-              members={mentionable}
-              agents={AGENTS}
+              members={isPrivate ? [] : mentionable}
+              agents={isPrivate ? [] : AGENTS}
+              mentions={!isPrivate}
               operators={props.operators}
-              placeholder="Reply… @Texera to ask the agent"
+              placeholder={isPrivate ? "Reply to Texera…" : "Reply… @Texera to ask the agent"}
               autoFocus
               showAlsoToChannel
               channelName={props.chatTitle}

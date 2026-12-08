@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DaySeparator } from "./MessageList";
+import { useFocusFlash } from "./focus-message";
 import { groupMessages } from "./format";
 import { MessageItem } from "./MessageItem";
 import { OperatorChip, type OperatorHandlers } from "./Parts";
@@ -23,6 +24,15 @@ export interface ThreadViewProps extends OperatorHandlers {
   onBack: () => void;
   composer: ReactNode;
   typingNames: string[];
+  /** Done agent replies: offers "Share to #channel" (see MessageItem.onShare). */
+  onShare?: (messageId: string) => void;
+  /** Channel name in the share label. Default "general". */
+  shareTargetName?: string;
+  /** Ids of replies already shared; they show "Shared". */
+  sharedIds?: ReadonlySet<string>;
+  /** Scroll to this message (centered) and highlight it; then onFocusDone is called. */
+  focusMessageId?: string | null;
+  onFocusDone?: () => void;
 }
 
 /** A Slack-style thread: the root message, its replies, a typing line and the composer. */
@@ -43,10 +53,17 @@ export function ThreadView({
   onBack,
   composer,
   typingNames,
+  onShare,
+  shareTargetName,
+  sharedIds,
+  focusMessageId = null,
+  onFocusDone,
 }: ThreadViewProps) {
   const handlers: OperatorHandlers = { operatorName, onHoverOperators, onSelectOperator };
   const items = groupMessages(replies);
   const count = replies.length;
+  const listRef = useRef<HTMLDivElement>(null);
+  const flashId = useFocusFlash(listRef, focusMessageId, onFocusDone, replies);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
@@ -68,7 +85,7 @@ export function ThreadView({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
+      <div ref={listRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
         <MessageItem
           message={root}
           meUid={meUid}
@@ -81,6 +98,10 @@ export function ThreadView({
           onStopAgent={onStopAgent}
           renderProposal={renderProposal}
           renderRun={renderRun}
+          onShare={onShare}
+          shareTargetName={shareTargetName}
+          shared={sharedIds?.has(root.id)}
+          flashing={flashId === root.id}
         />
         <div className="flex items-center gap-3 px-4 py-2 text-[11px] font-medium text-ink-3" role="separator">
           <span className="h-px flex-1 bg-line" />
@@ -101,6 +122,10 @@ export function ThreadView({
               onStopAgent={onStopAgent}
               renderProposal={renderProposal}
               renderRun={renderRun}
+              onShare={onShare}
+              shareTargetName={shareTargetName}
+              shared={sharedIds?.has(message.id)}
+              flashing={flashId === message.id}
             />
           </div>
         ))}

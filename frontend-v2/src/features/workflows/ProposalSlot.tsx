@@ -1,6 +1,6 @@
 /**
  * Connects a proposal card under an agent reply to the workflow agent state (accept / reject / revert / keep /
- * redo) and to the canvas preview.
+ * redo) and to the canvas focus mode.
  */
 import type { Proposal, WorkflowAgentState } from "@texera-v2/protocol";
 import { useState } from "react";
@@ -100,8 +100,8 @@ function ProposalSlotInner(props: ProposalSlotProps & { proposal: Proposal; canW
       onRevert={() => run("revert", o => revert.mutate(proposal.id, o))}
       onKeep={() => run("keep the locks", o => keep.mutate(proposal.id, o))}
       onRedo={redo}
-      previewing={props.previewId === proposal.id}
-      onPreview={on => props.onPreview(on ? proposal.id : null)}
+      focused={props.previewId === proposal.id}
+      onFocus={on => props.onPreview(on ? proposal.id : null)}
       onHoverOperators={props.onHoverOperators}
     />
   );

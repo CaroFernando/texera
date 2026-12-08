@@ -113,6 +113,12 @@ export const chat = v2Schema.table("chat", {
   createdBy: integer("created_by").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   archivedAt: timestamp("archived_at", { withTimezone: true }),
+  /** "group" | "private" (spec 11). */
+  visibility: text("visibility").notNull().default("group"),
+  /** The one human member of a private chat. */
+  ownerUid: integer("owner_uid"),
+  /** "<wid>:<ownerUid>" for private chats (one per user per workflow); null for group chats. */
+  privateKey: text("private_key").unique("chat_private_key_key"),
 });
 
 /** N:N chat ↔ workflow (spec 03); v0 keeps exactly one row per chat. */
@@ -148,6 +154,8 @@ export const message = v2Schema.table(
     context: jsonb("context"),
     /** Agent replies: { turnId, status, steps, model?, error? } */
     agentMeta: jsonb("agent_meta"),
+    /** Shared from a private chat: { byUid, byName, agentName } (spec 11). */
+    shared: jsonb("shared"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     editedAt: timestamp("edited_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -268,6 +276,8 @@ export const proposal = v2Schema.table(
     status: text("status").notNull(),
     mode: text("mode").notNull(),
     conflicts: jsonb("conflicts").notNull().default([]),
+    /** ProposalOrigin: { chatVisibility, ownerName }; null = group chat. */
+    origin: jsonb("origin"),
     decidedByUid: integer("decided_by_uid"),
     decidedByName: text("decided_by_name"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
