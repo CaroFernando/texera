@@ -20,9 +20,9 @@
 import type { WorkflowSummary } from "@texera-v2/protocol";
 import { Link, useNavigate, useParams } from "react-router";
 import { AppShell } from "@/components/shell/AppShell";
-import { Button } from "@/components/ui/button";
 import { queryKeys } from "@/lib/query";
 import { parseWid } from "./wid";
+import { WorkflowEditor } from "./WorkflowEditor";
 import { useSession } from "@/lib/session";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -72,15 +72,7 @@ export function WorkspacePage() {
       user={shellUser}
       onLogout={onLogout}
     >
-      <div className="flex h-full min-h-[60vh] items-center justify-center p-6">
-        <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-dashed border-line-strong bg-canvas p-10 text-center">
-          <p className="text-[14px] font-medium">The collaborative canvas arrives in milestone M1.</p>
-          <p className="text-[12.5px] text-ink-3">Opening a workflow shows its editor here once M1 lands.</p>
-          <Button variant="outline" size="sm" onClick={() => navigate("/workflows")}>
-            Back to workflows
-          </Button>
-        </div>
-      </div>
+      <WorkflowEditor wid={wid} />
     </AppShell>
   );
 }

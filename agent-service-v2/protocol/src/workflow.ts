@@ -18,6 +18,7 @@
  */
 
 import { z } from "zod";
+import type { CommentBox, OperatorLink, OperatorPredicate, Point } from "./graph";
 
 /** Mirrors frontend/src/app/common/type/workflow.ts (ExecutionMode, WorkflowSettings). */
 export const ExecutionModeSchema = z.enum(["PIPELINED", "MATERIALIZED"]);
@@ -28,16 +29,15 @@ export interface WorkflowSettings {
   executionMode: ExecutionMode;
 }
 
-/**
- * The persisted workflow content (a JSON string in the `content` column).
- * Operators, links and comment boxes stay loosely typed until M1 adds the canvas codec.
- */
+/** The persisted workflow content (a JSON string in the `content` column). */
 export interface WorkflowContent {
-  operators: unknown[];
-  operatorPositions: Record<string, { x: number; y: number }>;
-  links: unknown[];
-  commentBoxes: unknown[];
+  operators: OperatorPredicate[];
+  operatorPositions: Record<string, Point>;
+  links: OperatorLink[];
+  commentBoxes: CommentBox[];
   settings: WorkflowSettings;
+  /** Form View definition; opaque to v2, preserved as-is. */
+  formBinding?: unknown;
 }
 
 export const DEFAULT_WORKFLOW_NAME = "Untitled workflow";

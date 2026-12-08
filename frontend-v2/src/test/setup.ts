@@ -44,3 +44,30 @@ if (!window.matchMedia) {
     }),
   });
 }
+
+// React Flow needs ResizeObserver / DOMMatrixReadOnly, which jsdom lacks.
+import "@/features/canvas/test-dom";
+
+// Pages that open a workflow start a collaboration provider; never let it reach the network in tests.
+class OfflineWebSocket extends EventTarget {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  readyState = 0;
+  binaryType = "arraybuffer";
+  url: string;
+  onopen: ((ev: Event) => void) | null = null;
+  onclose: ((ev: Event) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  constructor(url: string) {
+    super();
+    this.url = url;
+  }
+  send() {}
+  close() {
+    this.readyState = 3;
+  }
+}
+Object.defineProperty(globalThis, "WebSocket", { writable: true, value: OfflineWebSocket });

@@ -19,7 +19,21 @@
 
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import "@/features/canvas/test-dom";
+
+// Never open a real WebSocket in jsdom: the editor gets a fixed, connecting session.
+vi.mock("@/features/collab/useCollabDoc", () => ({
+  useCollabDoc: () => ({
+    doc: new Y.Doc(),
+    status: "connecting",
+    readOnly: false,
+    peers: [],
+    setCursor: () => {},
+    setSelection: () => {},
+  }),
+}));
 import { renderApp, stubApi } from "@/app/test-utils";
 import { useSession } from "@/lib/session";
 import { dashboardRow, jsonResponse, makeToken } from "@/lib/test-utils";
@@ -57,7 +71,7 @@ describe("WorkspacePage", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("link", { name: "Sales Pipeline" }));
 
-    expect(await screen.findByText(/arrives in milestone M1/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Joining the workflow")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/workflows/5");
     const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
     expect(crumbs.getByText("Sales Pipeline")).toBeInTheDocument();
@@ -77,6 +91,6 @@ describe("WorkspacePage", () => {
     renderApp([`/workflows/${wid}`]);
 
     expect(await screen.findByText("Workflow not found")).toBeInTheDocument();
-    expect(screen.queryByText(/arrives in milestone M1/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Joining the workflow")).not.toBeInTheDocument();
   });
 });

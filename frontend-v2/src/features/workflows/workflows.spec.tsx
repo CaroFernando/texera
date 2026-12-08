@@ -117,7 +117,7 @@ describe("WorkflowsPage", () => {
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "New workflow" })[0]!);
 
-    expect(await screen.findByText(/arrives in milestone M1/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Joining the workflow")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/workflows/42");
 
     const createCall = fetchMock.mock.calls.find(([input]) => input === "/api/workflow/create") as unknown as [

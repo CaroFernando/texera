@@ -1,0 +1,56 @@
+@import "@xyflow/react/dist/style.css";
+
+/* Map React Flow's theme variables onto the Texera tokens (see src/styles/tokens.css). */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-stroke: var(--color-steel);
+  --xy-edge-stroke-selected: var(--color-agent);
+  --xy-edge-stroke-width: 2;
+  --xy-connectionline-stroke: var(--color-agent);
+  --xy-selection-background-color: color-mix(in srgb, var(--color-agent) 10%, transparent);
+  --xy-selection-border: 1px dashed var(--color-agent);
+  --xy-controls-button-background-color: var(--color-surface);
+  --xy-controls-button-background-color-hover: var(--color-paper);
+  --xy-controls-button-color: var(--color-ink-2);
+  --xy-controls-button-border-color: var(--color-line);
+  --xy-node-background-color: transparent;
+  --xy-node-border: none;
+  --xy-handle-background-color: var(--color-steel);
+  --xy-handle-border-color: var(--color-surface);
+  font-family: var(--font-sans);
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__handle {
+  width: 9px;
+  height: 9px;
+  border: none;
+  background: var(--color-steel);
+}
+
+.react-flow__edge-path {
+  stroke: var(--color-steel);
+  stroke-width: 2;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--color-agent);
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+
+.react-flow__controls-button {
+  background: var(--color-surface);
+  border-color: var(--color-line);
+  color: var(--color-ink-2);
+  fill: var(--color-ink-2);
+}
+
+.react-flow__controls-button:hover {
+  background: var(--color-paper);
+}

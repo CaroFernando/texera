@@ -85,7 +85,7 @@ describe("LoginPage", () => {
 
     await fillAndSubmit("alice", "secret");
 
-    expect(await screen.findByText(/arrives in milestone M1/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Joining the workflow")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/workflows/7");
   });
 

@@ -21,6 +21,10 @@ import { describe, expect, it } from "vitest";
 import { SignJWT } from "jose";
 import { ErrorBodySchema, HealthResponseSchema, MeResponseSchema } from "@texera-v2/protocol";
 import { createApp } from "./app";
+import { fakeTexera } from "./collab/fixtures";
+import { createMemoryChangeStore } from "./ledger/store";
+
+const extraDeps = () => ({ texera: fakeTexera().client, ledgerStore: createMemoryChangeStore() });
 
 const SECRET = "test-secret-0123456789abcdef";
 
@@ -32,7 +36,7 @@ async function tokenFor(claims: Record<string, unknown>) {
 }
 
 function makeApp(dbUp: boolean) {
-  return createApp({ checkDb: async () => dbUp, jwtSecret: SECRET, version: "9.9.9" });
+  return createApp({ checkDb: async () => dbUp, jwtSecret: SECRET, version: "9.9.9", ...extraDeps() });
 }
 
 describe("GET /api/v2/health", () => {
@@ -59,6 +63,7 @@ describe("GET /api/v2/health", () => {
         throw new Error("boom");
       },
       jwtSecret: SECRET,
+      ...extraDeps(),
       version: "9.9.9",
     });
     const res = await app.request("/api/v2/health");
@@ -106,5 +111,81 @@ describe("unknown routes", () => {
     const res = await makeApp(true).request("/api/v2/nope");
     expect(res.status).toBe(404);
     expect(ErrorBodySchema.parse(await res.json()).error.code).toBe("not_found");
+  });
+});
+
+describe("GET /api/v2/workflows/:wid/changes", () => {
+  async function setup(texeraOpts: Parameters<typeof fakeTexera>[0] = {}) {
+    const store = createMemoryChangeStore();
+    const now = new Date("2026-12-08T10:00:00Z");
+    for (const [wid, op] of [
+      [7, "addOperator"],
+      [7, "setProperties"],
+      [8, "addLink"],
+      [7, "moveOperator"],
+    ] as const) {
+      await store.insert({
+        wid,
+        authorKind: "user",
+        authorUid: 1,
+        authorName: "alice",
+        op,
+        entityId: "op-1",
+        before: null,
+        after: { v: 1 },
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const texera = fakeTexera(texeraOpts);
+    const app = createApp({
+      checkDb: async () => true,
+      jwtSecret: SECRET,
+      version: "x",
+      texera: texera.client,
+      ledgerStore: store,
+    });
+    const token = await tokenFor({ userId: 1, sub: "alice", role: "REGULAR" });
+    const get = (path: string, auth = true) =>
+      app.request(path, { headers: auth ? { Authorization: `Bearer ${token}` } : {} });
+    return { get, texera };
+  }
+
+  it("requires a login token", async () => {
+    const { get } = await setup();
+    expect((await get("/api/v2/workflows/7/changes", false)).status).toBe(401);
+  });
+
+  it("rejects a bad wid, since or limit with 400", async () => {
+    const { get } = await setup();
+    for (const path of [
+      "/api/v2/workflows/0/changes",
+      "/api/v2/workflows/abc/changes",
+      "/api/v2/workflows/7/changes?since=-1",
+      "/api/v2/workflows/7/changes?limit=0",
+      "/api/v2/workflows/7/changes?limit=501",
+    ]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(400);
+      expect(ErrorBodySchema.parse(await res.json()).error.code).toBe("bad_request");
+    }
+  });
+
+  it("passes Texera's 403 through", async () => {
+    const { get } = await setup({ denyStatus: 403 });
+    const res = await get("/api/v2/workflows/7/changes");
+    expect(res.status).toBe(403);
+    expect(ErrorBodySchema.parse(await res.json()).error.code).toBe("forbidden");
+  });
+
+  it("lists only this workflow's changes in id order, honoring since and limit, after an access check", async () => {
+    const { get, texera } = await setup();
+    const all = (await (await get("/api/v2/workflows/7/changes")).json()) as { id: number; op: string }[];
+    expect(all.map(c => c.op)).toEqual(["addOperator", "setProperties", "moveOperator"]);
+    expect(texera.calls.get[0].wid).toBe(7);
+    const page = (await (await get(`/api/v2/workflows/7/changes?since=${all[0].id}&limit=1`)).json()) as {
+      op: string;
+    }[];
+    expect(page.map(c => c.op)).toEqual(["setProperties"]);
   });
 });

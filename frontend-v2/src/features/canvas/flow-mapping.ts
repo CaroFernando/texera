@@ -1,0 +1,99 @@
+import { MarkerType, type Edge, type Node } from "@xyflow/react";
+import type { OperatorLink, PortDescription } from "@texera-v2/protocol";
+import type { WorkflowGraph } from "./use-workflow-graph";
+
+export const OPERATOR_NODE_TYPE = "operator";
+
+export interface RemoteSelection {
+  name: string;
+  color: string;
+}
+
+export interface OperatorNodeData extends Record<string, unknown> {
+  operatorType: string;
+  displayName: string;
+  typeLabel: string;
+  inputPorts: string[];
+  outputPorts: string[];
+  disabled: boolean;
+  remoteSelections: RemoteSelection[];
+}
+
+export type OperatorFlowNode = Node<OperatorNodeData, typeof OPERATOR_NODE_TYPE>;
+
+export interface FlowNodeOptions {
+  selected: Set<string>;
+  remoteSelections: Record<string, RemoteSelection[]>;
+  /** Display label for each operator type (defaults to the type id). */
+  typeLabels?: Record<string, string>;
+}
+
+const portIds = (ports: PortDescription[]) => ports.map(p => p.portID);
+
+export function toFlowNodes(graph: WorkflowGraph, opts: FlowNodeOptions): OperatorFlowNode[] {
+  return graph.operators.map(op => ({
+    id: op.operatorID,
+    type: OPERATOR_NODE_TYPE,
+    position: { ...(graph.positions[op.operatorID] ?? { x: 0, y: 0 }) },
+    selected: opts.selected.has(op.operatorID),
+    data: {
+      operatorType: op.operatorType,
+      displayName: op.customDisplayName || op.operatorType,
+      typeLabel: opts.typeLabels?.[op.operatorType] ?? op.operatorType,
+      inputPorts: portIds(op.inputPorts),
+      outputPorts: portIds(op.outputPorts),
+      disabled: op.isDisabled === true,
+      remoteSelections: opts.remoteSelections[op.operatorID] ?? [],
+    },
+  }));
+}
+
+export function toFlowEdges(graph: WorkflowGraph): Edge[] {
+  return graph.links.map((link: OperatorLink) => ({
+    id: link.linkID,
+    source: link.source.operatorID,
+    sourceHandle: link.source.portID,
+    target: link.target.operatorID,
+    targetHandle: link.target.portID,
+    type: "smoothstep",
+    markerEnd: { type: MarkerType.ArrowClosed },
+  }));
+}
+
+export interface Connection {
+  source: string;
+  sourceHandle: string | null | undefined;
+  target: string;
+  targetHandle: string | null | undefined;
+}
+
+export type ConnectCheck = { ok: true } | { ok: false; reason: string };
+
+/** Whether a new link from `c.source:c.sourceHandle` to `c.target:c.targetHandle` may be added to the graph. */
+export function canConnect(graph: WorkflowGraph, c: Connection): ConnectCheck {
+  if (c.source === c.target) return { ok: false, reason: "An operator cannot link to itself." };
+  if (!c.sourceHandle || !c.targetHandle) return { ok: false, reason: "Both ends need a port." };
+
+  const src = graph.operators.find(o => o.operatorID === c.source);
+  const tgt = graph.operators.find(o => o.operatorID === c.target);
+  if (!src?.outputPorts.some(p => p.portID === c.sourceHandle)) {
+    return { ok: false, reason: "The source port does not exist." };
+  }
+  const targetPort = tgt?.inputPorts.find(p => p.portID === c.targetHandle);
+  if (!targetPort) return { ok: false, reason: "The target port does not exist." };
+
+  const duplicate = graph.links.some(
+    l =>
+      l.source.operatorID === c.source &&
+      l.source.portID === c.sourceHandle &&
+      l.target.operatorID === c.target &&
+      l.target.portID === c.targetHandle,
+  );
+  if (duplicate) return { ok: false, reason: "These operators are already linked." };
+
+  if (targetPort.disallowMultiInputs) {
+    const occupied = graph.links.some(l => l.target.operatorID === c.target && l.target.portID === c.targetHandle);
+    if (occupied) return { ok: false, reason: "This input port accepts only one link." };
+  }
+  return { ok: true };
+}

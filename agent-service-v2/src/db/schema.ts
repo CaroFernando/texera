@@ -18,7 +18,21 @@
  */
 
 import { sql } from "drizzle-orm";
-import { check, integer, jsonb, pgSchema, real, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import {
+  bigserial,
+  boolean,
+  check,
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgSchema,
+  real,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 /** All agent-service-v2 tables live in this Postgres schema, apart from Texera's own tables. */
 export const v2Schema = pgSchema("texera_v2");
@@ -51,4 +65,40 @@ export const agentProfile = v2Schema.table(
       .on(table.scope, table.ownerUid, table.wid, table.handle)
       .nullsNotDistinct(),
   ],
+);
+
+/** Postgres bytea as a Node Buffer / Uint8Array. */
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType: () => "bytea",
+  toDriver: value => Buffer.from(value),
+  fromDriver: value => new Uint8Array(value),
+});
+
+/** Last Yjs state of a workflow room, plus the hash of the content it was persisted as (spec 02). */
+export const workflowDoc = v2Schema.table("workflow_doc", {
+  wid: integer("wid").primaryKey(),
+  ystate: bytea("ystate").notNull(),
+  contentHash: text("content_hash").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** One attributed edit to a workflow (spec 02 "Change ledger"). */
+export const changeEvent = v2Schema.table(
+  "change_event",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    wid: integer("wid").notNull(),
+    authorKind: text("author_kind").notNull(), // "user" | "agent" | "system"
+    authorUid: integer("author_uid"),
+    authorName: text("author_name"),
+    op: text("op").notNull(),
+    entityId: text("entity_id"),
+    before: jsonb("before"),
+    after: jsonb("after"),
+    rationale: text("rationale"),
+    violatedLock: boolean("violated_lock").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [index("change_event_wid_id_idx").on(table.wid, table.id)],
 );

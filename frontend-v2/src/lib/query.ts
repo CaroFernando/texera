@@ -20,12 +20,14 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WorkflowSummary } from "@texera-v2/protocol";
 import { ApiError } from "./api/client";
+import { getOperatorMetadata } from "./api/metadata";
 import { createWorkflow, deleteWorkflow, listWorkflows } from "./api/workflows";
 
 export const queryKeys = {
   workflows: ["workflows"] as const,
   health: ["v2", "health"] as const,
   me: ["v2", "me"] as const,
+  operatorMetadata: ["operatorMetadata"] as const,
 };
 
 function isClientError(error: unknown): boolean {
@@ -72,5 +74,14 @@ export function useDeleteWorkflow() {
       }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
+  });
+}
+
+/** Operator catalog. Texera serves it statically per build, so it never goes stale during a session. */
+export function useOperatorMetadata() {
+  return useQuery({
+    queryKey: queryKeys.operatorMetadata,
+    queryFn: getOperatorMetadata,
+    staleTime: Infinity,
   });
 }

@@ -54,7 +54,7 @@ export default defineConfig({
     alias: { "@": path.resolve(__dirname, "src") },
     // @texera-v2/protocol is a file: link to ../agent-service-v2/protocol; resolve its zod from here.
     preserveSymlinks: true,
-    dedupe: ["zod", "react", "react-dom"],
+    dedupe: ["zod", "react", "react-dom", "yjs", "ajv"],
   },
   server: { port: 5173, strictPort: true, proxy },
   test: {
