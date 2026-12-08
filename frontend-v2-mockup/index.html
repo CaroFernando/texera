@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/brand/apple-touch-icon.png" />
+    <link rel="manifest" href="/brand/site.webmanifest" />
+    <meta name="theme-color" content="#182936" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Apache Texera · v2 prototype</title>
+    <script>
+      // Apply the theme before first paint so there is no light->dark flash.
+      (function () {
+        var q = new URLSearchParams(location.search).get("theme");
+        var pref = q || localStorage.getItem("tx2.theme") || "dark";
+        var dark = pref === "dark" || (pref === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.classList.add("dark");
+        var g2 = new URLSearchParams(location.search).get("g2") || localStorage.getItem("tx2.g2");
+        if (g2 !== "0") document.documentElement.classList.add("g2");
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

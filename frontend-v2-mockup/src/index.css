@@ -1,0 +1,265 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+/*
+ * Texera v2 design tokens (prototype).
+ * Neutral base; color only carries meaning. Accent = Texera blue (familiar from the
+ * current ng-zorro frontend). Blue is also the agent's identity: the agent *is* Texera.
+ * Every color is a CSS variable switched by the `.dark` class on <html>.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --color-paper: var(--tx-paper);
+  --color-surface: var(--tx-surface);
+  --color-raised: var(--tx-raised);
+  --color-line: var(--tx-line);
+  --color-line-strong: var(--tx-line-strong);
+  --color-ink: var(--tx-ink);
+  --color-ink-2: var(--tx-ink-2);
+  --color-ink-3: var(--tx-ink-3);
+  --color-dot: var(--tx-dot);
+
+  --color-brand: var(--tx-brand);
+  --color-canvas: var(--tx-canvas);
+  --color-sidebar: var(--tx-sidebar);
+  --color-topbar: var(--tx-topbar);
+  --color-sidebar-ink: var(--tx-sidebar-ink);
+  --color-warn: var(--tx-warn);
+  --color-agent: var(--tx-accent);
+  --color-on-accent: var(--tx-on-accent);
+  --color-steel: var(--tx-steel);
+  --color-agent-soft: var(--tx-accent-soft);
+  --color-lock: var(--tx-lock);
+  --color-lock-soft: var(--tx-lock-soft);
+  --color-ok: var(--tx-ok);
+  --color-err: var(--tx-err);
+
+  --color-cat-source: var(--tx-cat-source);
+  --color-cat-clean: var(--tx-cat-clean);
+  --color-cat-transform: var(--tx-cat-transform);
+  --color-cat-aggregate: var(--tx-cat-aggregate);
+  --color-cat-visualize: var(--tx-cat-visualize);
+  --color-cat-ml: var(--tx-cat-ml);
+  --color-cat-code: var(--tx-cat-code);
+}
+
+:root {
+  color-scheme: light;
+  /* User palette (light). (d) = derived. */
+  --tx-canvas: #f1f4f3;
+  --tx-canvas-grid: #c5d2d7;   /* --grid */
+  --tx-sidebar: #e2eaec;
+  --tx-sidebar-ink: #586c77;   /* (d) = text-secondary */
+  --tx-topbar: #dce5e8;
+  --tx-surface: #ffffff;
+  --tx-paper: #edf3f4;         /* (d) = node-hover: hovers, inputs, others' bubbles */
+  --tx-raised: #ffffff;
+  --tx-line: #d5dfe2;          /* (d) soft dividers */
+  --tx-line-strong: #b9c9cf;   /* --border */
+  --tx-ink: #263b49;
+  --tx-ink-2: #586c77;
+  --tx-ink-3: #7d8e96;
+  --tx-dot: #c5d2d7;
+
+  --tx-brand: #304b60;         /* --accent-strong */
+  --tx-accent: #526f82;
+  --tx-steel: #718c9b;
+  --tx-accent-soft: #dce8ed;   /* = node-selected */
+  --tx-on-accent: #ffffff;
+
+  --tx-ok: #557e68;
+  --tx-warn: #98783b;
+  --tx-err: #a85f63;
+  --tx-lock: #98783b;
+  --tx-lock-soft: #f3ecdd;     /* (d) */
+
+  --tx-cat-source: #557e68;
+  --tx-cat-clean: #526f82;
+  --tx-cat-transform: #66788f;
+  --tx-cat-aggregate: #7d7290;
+  --tx-cat-visualize: #98783b;
+  --tx-cat-ml: #a85f63;
+  --tx-cat-code: #586c77;
+
+  --tx-op-fill: #ffffff;       /* --node */
+  --tx-op-hover: #edf3f4;      /* --node-hover */
+  --tx-op-selected: #dce8ed;   /* --node-selected (fill) */
+  --tx-op-border: #b9c9cf;
+  --tx-op-done: #557e68;
+  --tx-op-running: #98783b;
+  --tx-op-ready: #7f8a57;      /* (d) */
+  --tx-op-name: #263b49;
+  --tx-op-friendly: #586c77;
+  --tx-port: #718c9b;          /* --edge */
+  --tx-link: #718c9b;
+}
+
+.dark {
+  color-scheme: dark;
+  --tx-canvas: #182936;
+  --tx-canvas-grid: #506574;
+  --tx-sidebar: #243b49;
+  --tx-sidebar-ink: #a8bac2;
+  --tx-topbar: #203441;
+  --tx-surface: #243b49;
+  --tx-paper: #30495a;         /* (d) = node */
+  --tx-raised: #30495a;
+  --tx-line: #3a5463;          /* (d) */
+  --tx-line-strong: #526b79;   /* --border */
+  --tx-ink: #e8eff1;
+  --tx-ink-2: #a8bac2;
+  --tx-ink-3: #82949e;
+  --tx-dot: #506574;
+
+  --tx-brand: #a9c4d0;         /* --accent-strong */
+  --tx-accent: #8199a6;
+  --tx-steel: #829eac;
+  --tx-accent-soft: #405f73;   /* = node-selected */
+  --tx-on-accent: #182936;
+
+  --tx-ok: #8db5a0;
+  --tx-warn: #d0b477;
+  --tx-err: #d18f91;
+  --tx-lock: #d0b477;
+  --tx-lock-soft: #3d3d33;     /* (d) */
+
+  --tx-cat-source: #8db5a0;
+  --tx-cat-clean: #a9c4d0;
+  --tx-cat-transform: #a3b0c6;
+  --tx-cat-aggregate: #b5abc3;
+  --tx-cat-visualize: #d0b477;
+  --tx-cat-ml: #d18f91;
+  --tx-cat-code: #a8bac2;
+
+  --tx-op-fill: #30495a;
+  --tx-op-hover: #3b586b;
+  --tx-op-selected: #405f73;
+  --tx-op-border: #526b79;
+  --tx-op-done: #8db5a0;
+  --tx-op-running: #d0b477;
+  --tx-op-ready: #b6bd8c;      /* (d) */
+  --tx-op-name: #e8eff1;
+  --tx-op-friendly: #a8bac2;
+  --tx-port: #829eac;
+  --tx-link: #829eac;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  transition: background-color 0.2s;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* React Flow tuning */
+.react-flow__attribution {
+  display: none;
+}
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  background: var(--tx-port);
+  border: none;
+}
+.react-flow__edge-path {
+  stroke-width: 1.6;
+}
+.react-flow__node {
+  font-family: var(--font-sans);
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tx-accent) 45%, transparent); }
+  100% { box-shadow: 0 0 0 10px transparent; }
+}
+.agent-pulse {
+  animation: pulse-ring 1.4s ease-out infinite;
+}
+@keyframes blink {
+  50% { opacity: 0; }
+}
+.caret::after {
+  content: "▍";
+  margin-left: 1px;
+  color: var(--color-agent);
+  animation: blink 1s steps(1) infinite;
+}
+
+/* React Flow controls follow the theme */
+.react-flow__controls-button {
+  background: var(--tx-surface);
+  border-color: var(--tx-line);
+  color: var(--tx-ink-2);
+  fill: var(--tx-ink-2);
+}
+.react-flow__controls-button:hover {
+  background: var(--tx-paper);
+}
+.react-flow__controls {
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+.react-flow__edge-path {
+  stroke: var(--tx-link);
+  stroke-width: 2;
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.pop-in {
+  animation: pop-in 0.22s ease-out;
+}
+
+/* Theme the xyflow defaults through our tokens */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-stroke: var(--tx-link);
+  --xy-edge-stroke-selected: var(--tx-accent);
+  --xy-connectionline-stroke: var(--tx-accent);
+  --xy-selection-background-color: color-mix(in srgb, var(--tx-accent) 10%, transparent);
+  --xy-selection-border: 1px dashed var(--tx-accent);
+  --xy-controls-button-background-color: var(--tx-surface);
+  --xy-controls-button-background-color-hover: var(--tx-paper);
+  --xy-controls-button-color: var(--tx-ink-2);
+  --xy-controls-button-border-color: var(--tx-line);
+  --xy-node-background-color: transparent;
+  --xy-node-border: none;
+}
+
+/*
+ * G2 (curvature-continuous) corners via CSS `corner-shape: squircle` (superellipse corners:
+ * curvature falls to zero where the corner meets the straight edge, so there is no visible kink).
+ * Applies to every rounded component except true circles/pills (rounded-full: human avatars stay round).
+ * Squircle corners read tighter than circular ones at the same radius, so radii are scaled up.
+ * Browsers without corner-shape keep the normal circular corners.
+ */
+:root {
+  --op-radius: 5px;
+}
+@supports (corner-shape: squircle) {
+  html.g2 :where([class*="rounded"]:not([class*="rounded-full"])),
+  html.g2 :where(.react-flow__controls, .react-flow__controls-button) {
+    corner-shape: squircle;
+  }
+  html.g2 {
+    --radius-sm: 0.4rem;
+    --radius-md: 0.6rem;
+    --radius-lg: 0.85rem;
+    --radius-xl: 1.15rem;
+    --radius-2xl: 1.6rem;
+    --op-radius: 11px;
+  }
+}

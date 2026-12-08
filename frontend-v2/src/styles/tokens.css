@@ -1,0 +1,180 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * Texera v2 design tokens ("Palette v3").
+ * Neutral base; color only carries meaning. Accent = Texera blue. Blue is also the
+ * agent's identity: the agent *is* Texera. Every color is a CSS variable switched by
+ * the `.dark` class on <html> (kept in sync by src/stores/theme.ts).
+ */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --color-paper: var(--tx-paper);
+  --color-surface: var(--tx-surface);
+  --color-raised: var(--tx-raised);
+  --color-line: var(--tx-line);
+  --color-line-strong: var(--tx-line-strong);
+  --color-ink: var(--tx-ink);
+  --color-ink-2: var(--tx-ink-2);
+  --color-ink-3: var(--tx-ink-3);
+  --color-dot: var(--tx-dot);
+
+  --color-brand: var(--tx-brand);
+  --color-canvas: var(--tx-canvas);
+  --color-sidebar: var(--tx-sidebar);
+  --color-topbar: var(--tx-topbar);
+  --color-sidebar-ink: var(--tx-sidebar-ink);
+  --color-warn: var(--tx-warn);
+  --color-agent: var(--tx-accent);
+  --color-on-accent: var(--tx-on-accent);
+  --color-steel: var(--tx-steel);
+  --color-agent-soft: var(--tx-accent-soft);
+  --color-lock: var(--tx-lock);
+  --color-lock-soft: var(--tx-lock-soft);
+  --color-ok: var(--tx-ok);
+  --color-err: var(--tx-err);
+
+  --color-cat-source: var(--tx-cat-source);
+  --color-cat-clean: var(--tx-cat-clean);
+  --color-cat-transform: var(--tx-cat-transform);
+  --color-cat-aggregate: var(--tx-cat-aggregate);
+  --color-cat-visualize: var(--tx-cat-visualize);
+  --color-cat-ml: var(--tx-cat-ml);
+  --color-cat-code: var(--tx-cat-code);
+}
+
+:root {
+  color-scheme: light;
+  --tx-canvas: #f1f4f3;
+  --tx-canvas-grid: #c5d2d7;
+  --tx-sidebar: #e2eaec;
+  --tx-sidebar-ink: #586c77;
+  --tx-topbar: #dce5e8;
+  --tx-surface: #ffffff;
+  --tx-paper: #edf3f4;
+  --tx-raised: #ffffff;
+  --tx-line: #d5dfe2;
+  --tx-line-strong: #b9c9cf;
+  --tx-ink: #263b49;
+  --tx-ink-2: #586c77;
+  --tx-ink-3: #7d8e96;
+  --tx-dot: #c5d2d7;
+
+  --tx-brand: #304b60;
+  --tx-accent: #526f82;
+  --tx-steel: #718c9b;
+  --tx-accent-soft: #dce8ed;
+  --tx-on-accent: #ffffff;
+
+  --tx-ok: #557e68;
+  --tx-warn: #98783b;
+  --tx-err: #a85f63;
+  --tx-lock: #98783b;
+  --tx-lock-soft: #f3ecdd;
+
+  --tx-cat-source: #557e68;
+  --tx-cat-clean: #526f82;
+  --tx-cat-transform: #66788f;
+  --tx-cat-aggregate: #7d7290;
+  --tx-cat-visualize: #98783b;
+  --tx-cat-ml: #a85f63;
+  --tx-cat-code: #586c77;
+}
+
+.dark {
+  color-scheme: dark;
+  --tx-canvas: #182936;
+  --tx-canvas-grid: #506574;
+  --tx-sidebar: #243b49;
+  --tx-sidebar-ink: #a8bac2;
+  --tx-topbar: #203441;
+  --tx-surface: #243b49;
+  --tx-paper: #30495a;
+  --tx-raised: #30495a;
+  --tx-line: #3a5463;
+  --tx-line-strong: #526b79;
+  --tx-ink: #e8eff1;
+  --tx-ink-2: #a8bac2;
+  --tx-ink-3: #82949e;
+  --tx-dot: #506574;
+
+  --tx-brand: #a9c4d0;
+  --tx-accent: #8199a6;
+  --tx-steel: #829eac;
+  --tx-accent-soft: #405f73;
+  --tx-on-accent: #182936;
+
+  --tx-ok: #8db5a0;
+  --tx-warn: #d0b477;
+  --tx-err: #d18f91;
+  --tx-lock: #d0b477;
+  --tx-lock-soft: #3d3d33;
+
+  --tx-cat-source: #8db5a0;
+  --tx-cat-clean: #a9c4d0;
+  --tx-cat-transform: #a3b0c6;
+  --tx-cat-aggregate: #b5abc3;
+  --tx-cat-visualize: #d0b477;
+  --tx-cat-ml: #d18f91;
+  --tx-cat-code: #a8bac2;
+}
+
+:root {
+  --op-radius: 5px;
+}
+
+/*
+ * G2 (curvature-continuous) corners via CSS `corner-shape: squircle`. Applies to every
+ * rounded element except true circles/pills (rounded-full: human avatars stay round).
+ * Squircle corners read tighter than circular ones at the same radius, so radii are
+ * scaled up. Browsers without corner-shape keep the normal circular corners.
+ */
+@supports (corner-shape: squircle) {
+  html.g2 :where([class*="rounded"]:not([class*="rounded-full"])) {
+    corner-shape: squircle;
+  }
+  html.g2 {
+    --radius-sm: 0.4rem;
+    --radius-md: 0.6rem;
+    --radius-lg: 0.85rem;
+    --radius-xl: 1.15rem;
+    --radius-2xl: 1.6rem;
+    --op-radius: 11px;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s;
+}
