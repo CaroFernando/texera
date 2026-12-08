@@ -1,4 +1,4 @@
-import { APICallError, stepCountIs, streamText, type LanguageModel } from "ai";
+import { APICallError, stepCountIs, streamText, type LanguageModel, type ModelMessage } from "ai";
 import {
   DEFAULT_AUTONOMY,
   MAX_MESSAGE_LENGTH,
@@ -11,11 +11,15 @@ import {
 } from "@texera-v2/protocol";
 import type { ChatRepo, MessageRow } from "../chat/repo";
 import type { AgentChatPort, CancelOutcome } from "../chat/service";
-import type { AgentRun, RunResult } from "@texera-v2/protocol";
+import { layoutAddedOperators, type AgentRun, type RunResult } from "@texera-v2/protocol";
 import type { RunPort } from "../runs/port";
 import { createRunToolkit } from "./run-tools";
 import { mergeToolkits } from "./tools";
 import { clip } from "./workflow-view";
+import { createChartToolkit } from "./chart-tools";
+import { withoutImages } from "./context";
+import type { AttachmentPort } from "../attachments/port";
+import type { ChartRenderer, ChartSource } from "../render/port";
 import type { ChangeStore } from "../ledger/store";
 import type { MetadataService } from "../texera/metadata";
 import { recentChanges, isInteresting, renderChange } from "./changes";
@@ -78,7 +82,17 @@ export interface Logger {
 /** What a turn's draft becomes: the proposal input plus the edit mode, which the port must honour. */
 export type AgentDraftInput = DraftInput & { mode: "propose" | "auto" };
 
+/** Whether a provider refused the request because of its image input (the retry then drops the images). */
+export function isImageRejection(err: unknown): boolean {
+  if (!APICallError.isInstance(err)) return false;
+  return /image|vision|multimodal|content[ _-]?type|media type/i.test(`${err.message} ${err.responseBody ?? ""}`);
+}
+
 export interface AgentRunnerDeps {
+  /** Attachment bytes: people's pasted images in the context, and the charts the agent renders. */
+  attachments?: AttachmentPort;
+  /** Chart source and renderer (viewChart). Without them the agent cannot look at charts. */
+  charts?: { source: ChartSource; renderer: ChartRenderer };
   /** Workflow runs (M2). Without it the agent cannot run workflows. */
   runs?: RunPort;
   /** A run's result rows for the follow-up report. Null when unavailable. */
@@ -133,6 +147,11 @@ interface Job {
   followUp: AgentRun | null;
   /** The run this turn asked for, once asked. */
   runId?: string;
+  /** Chart images for the reply (after its text), and the notes that give them to the model's next step. */
+  imageParts: Part[];
+  /** The turn called viewChart: charts and images are untrusted input, so the turn only ever proposes. */
+  viewedCharts: boolean;
+  pendingImages: { png: Uint8Array; note: string }[];
   invokedBy: { uid: number; name: string };
   token: string;
   controller: AbortController;
@@ -345,6 +364,13 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       catalog,
       summary: existing,
       compact: createCompactor(deps.model(deps.modelId)),
+      loadImage: deps.attachments
+        ? async id => {
+            // Only this chat's attachments: an image from another chat is never loaded.
+            const got = await deps.attachments!.read(id, job.chatId);
+            return got ? { bytes: got.bytes, mediaType: got.mediaType } : null;
+          }
+        : undefined,
       task: job.followUp ? FOLLOW_UP_TASK : TASK,
       editMode: editModeText(mode),
       runReport,
@@ -400,8 +426,42 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
             },
           })
         : null;
-    const toolkit: Toolkit = mergeToolkits([read, ...(edit ? [edit] : []), ...(run ? [run] : [])]);
-    return { messages: context.messages, toolkit, lastSeen, labelsFrom: content, draft, mode, runReport };
+    // Charts: viewChart shows a run's chart in the reply and gives it to the model. Also in follow-ups.
+    const chart =
+      deps.charts && liveContent
+        ? createChartToolkit({
+            wid: job.wid,
+            chatId: job.chatId,
+            token: job.token,
+            charts: deps.charts,
+            attachments: deps.attachments,
+            live: async () => liveContent,
+            onUse: () => {
+              job.viewedCharts = true;
+            },
+            onChart: ({ part, png, note }) => {
+              job.imageParts.push(part);
+              job.pendingImages.push({ png, note });
+            },
+          })
+        : null;
+    const toolkit: Toolkit = mergeToolkits([
+      read,
+      ...(edit ? [edit] : []),
+      ...(run ? [run] : []),
+      ...(chart ? [chart] : []),
+    ]);
+    return {
+      messages: context.messages,
+      imageCount: context.imageCount,
+      hasImages: conversation.some(m => m.parts.some(p => p.type === "image")),
+      toolkit,
+      lastSeen,
+      labelsFrom: content,
+      draft,
+      mode,
+      runReport,
+    };
   }
 
   async function labelsNow(job: Job, fallback: WorkflowContent | null): Promise<Map<string, string>> {
@@ -492,6 +552,33 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
     };
     let phase: "prepare" | "model" = "prepare";
     let proposed = false;
+    /** Every failed tool call is logged (tool, operator type, message; never the rest of the arguments). */
+    const logToolError = (tool: string, input: unknown, message: string) => {
+      const operatorType = (input as { operatorType?: unknown } | null)?.operatorType;
+      deps.logger.info(
+        {
+          turnId,
+          tool,
+          operatorType: typeof operatorType === "string" ? operatorType.slice(0, 200) : undefined,
+          error: message.slice(0, 300),
+        },
+        "agent tool call failed",
+      );
+    };
+    /** The reply's parts: the answer text, then any charts the agent looked at. */
+    const replyParts = () => [...textToParts(text, currentLabels()), ...job.imageParts];
+    /** Chart notes go to the model before its next step, once each. */
+    const takeChartNotes = (current: ModelMessage[]) => {
+      if (job.pendingImages.length === 0) return undefined;
+      const added: ModelMessage[] = job.pendingImages.splice(0).map(p => ({
+        role: "user",
+        content: [
+          { type: "text", text: p.note },
+          { type: "image", image: p.png, mediaType: "image/png" },
+        ],
+      }));
+      return { messages: [...current, ...added] };
+    };
 
     const flush = () => {
       if (timer) {
@@ -508,7 +595,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       flush();
       try {
         await deps.chat.updateReply(replyId, {
-          parts: textToParts(text, currentLabels()),
+          parts: replyParts(),
           agentMeta: {
             turnId,
             status,
@@ -533,83 +620,104 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       }
       phase = "model";
       const toolkit = prep.toolkit;
-      const result = streamText({
-        model: deps.model(deps.modelId),
-        system: buildSystemPrompt(),
-        messages: prep.messages,
-        tools: toolkit.tools,
-        stopWhen: stepCountIs(deps.maxSteps),
-        abortSignal: job.controller.signal,
-      });
-
-      let status: Status = "thinking";
-      // Models often write a short line ("Let me check the filter.") and then call tools. Each step's text is
-      // held back until it is clearly part of the answer (long, or a paragraph break, or the step ends without
-      // a tool call); if a tool call comes first, the line becomes a "note" step instead of answer text.
-      held = "";
-      let streamingStep = false;
-      let toolSinceText = false;
-      const release = async () => {
-        if (!held) return;
-        if (status !== "streaming") {
-          status = "streaming";
-          await setStatus(status);
-        }
-        // Text written after tool calls starts a new paragraph.
-        if (toolSinceText && text && !/\s$/.test(text) && !/^\s/.test(held)) appendText("\n\n");
-        toolSinceText = false;
-        appendText(held);
-        held = "";
-      };
-      for await (const part of result.fullStream) {
-        if (part.type === "text-delta") {
-          held += part.text;
-          if (streamingStep || held.length > PREAMBLE_MAX || held.includes("\n\n")) {
-            streamingStep = true;
-            await release();
-          }
-        } else if (part.type === "finish-step") {
-          await release();
-          streamingStep = false;
-        } else if (part.type === "tool-call") {
-          if (held.trim()) {
-            job.steps.push({ id: `note-${job.steps.length}`, kind: "note", label: held.trim(), state: "done" });
-            held = "";
-          }
-          toolSinceText = true;
-          const info = toolkit.describeCall(part.toolName, part.input);
-          job.steps.push({
-            id: part.toolCallId,
-            kind: "tool",
-            label: info.label,
-            toolName: part.toolName,
-            ...(info.operatorIds?.length ? { operatorIds: info.operatorIds } : {}),
-            state: "running",
+      let messages = prep.messages;
+      let imagesDropped = false;
+      let result!: ReturnType<typeof streamText>;
+      for (;;) {
+        try {
+          result = streamText({
+            model: deps.model(deps.modelId),
+            system: buildSystemPrompt(),
+            messages,
+            tools: toolkit.tools,
+            stopWhen: stepCountIs(deps.maxSteps),
+            abortSignal: job.controller.signal,
+            prepareStep: ({ messages: current }) => takeChartNotes(current),
           });
-          if (status === "thinking") status = "working";
-          await setStatus(status);
-        } else if (part.type === "tool-result") {
-          const step = job.steps.find(s => s.id === part.toolCallId);
-          if (step) {
-            const info = toolkit.describeResult(part.toolName, part.input, part.output);
-            step.label = info.label;
-            if (info.operatorIds?.length) step.operatorIds = info.operatorIds;
-            step.state = "done";
+
+          let status: Status = "thinking";
+          // Models often write a short line ("Let me check the filter.") and then call tools. Each step's text is
+          // held back until it is clearly part of the answer (long, or a paragraph break, or the step ends without
+          // a tool call); if a tool call comes first, the line becomes a "note" step instead of answer text.
+          held = "";
+          let streamingStep = false;
+          let toolSinceText = false;
+          const release = async () => {
+            if (!held) return;
+            if (status !== "streaming") {
+              status = "streaming";
+              await setStatus(status);
+            }
+            // Text written after tool calls starts a new paragraph.
+            if (toolSinceText && text && !/\s$/.test(text) && !/^\s/.test(held)) appendText("\n\n");
+            toolSinceText = false;
+            appendText(held);
+            held = "";
+          };
+          for await (const part of result.fullStream) {
+            if (part.type === "text-delta") {
+              held += part.text;
+              if (streamingStep || held.length > PREAMBLE_MAX || held.includes("\n\n")) {
+                streamingStep = true;
+                await release();
+              }
+            } else if (part.type === "finish-step") {
+              await release();
+              streamingStep = false;
+            } else if (part.type === "tool-call") {
+              if (held.trim()) {
+                job.steps.push({ id: `note-${job.steps.length}`, kind: "note", label: held.trim(), state: "done" });
+                held = "";
+              }
+              toolSinceText = true;
+              const info = toolkit.describeCall(part.toolName, part.input);
+              job.steps.push({
+                id: part.toolCallId,
+                kind: "tool",
+                label: info.label,
+                toolName: part.toolName,
+                ...(info.operatorIds?.length ? { operatorIds: info.operatorIds } : {}),
+                state: "running",
+              });
+              if (status === "thinking") status = "working";
+              await setStatus(status);
+            } else if (part.type === "tool-result") {
+              const step = job.steps.find(s => s.id === part.toolCallId);
+              if (step) {
+                const info = toolkit.describeResult(part.toolName, part.input, part.output);
+                step.label = info.label;
+                if (info.operatorIds?.length) step.operatorIds = info.operatorIds;
+                step.state = "done";
+              }
+              const toolError = (part.output as { error?: unknown } | null)?.error;
+              if (typeof toolError === "string") logToolError(part.toolName, part.input, toolError);
+              await setStatus(status);
+            } else if (part.type === "tool-error") {
+              const step = job.steps.find(s => s.id === part.toolCallId);
+              if (step) step.state = "error";
+              logToolError(part.toolName, part.input, errorText(part.error));
+              await setStatus(status);
+            } else if (part.type === "error") {
+              throw part.error;
+            }
           }
-          await setStatus(status);
-        } else if (part.type === "tool-error") {
-          const step = job.steps.find(s => s.id === part.toolCallId);
-          if (step) step.state = "error";
-          await setStatus(status);
-        } else if (part.type === "error") {
-          throw part.error;
+          await release();
+          flush();
+          break;
+        } catch (err) {
+          // A provider that refuses images gets one retry with the images replaced by text. Only before any output.
+          if (prep.imageCount > 0 && !imagesDropped && isImageRejection(err) && text === "" && job.steps.length === 0) {
+            imagesDropped = true;
+            messages = withoutImages(prep.messages);
+            deps.logger.info({ turnId }, "the model refused images; retrying the turn without them");
+            continue;
+          }
+          throw err;
         }
       }
-      await release();
-      flush();
 
       if (job.controller.signal.aborted) {
-        await finish(job, "cancelled", textToParts(text, currentLabels()));
+        await finish(job, "cancelled", replyParts());
         return;
       }
       let usage: unknown;
@@ -631,9 +739,11 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
           requestedBy: job.invokedBy,
           token: job.token,
           title: (draft.title ?? firstLine(draft.commands[0].rationale)).slice(0, 80),
-          commands: draft.commands,
+          // Added operators are moved to free spots, so the proposal never lands on top of the workflow.
+          commands: layoutAddedOperators(draft.base, draft.commands),
           draftContent: draft.base,
-          mode: prep.mode === "auto" ? "auto" : "propose",
+          // Charts, pasted images and follow-ups are untrusted: text inside them must never apply edits by itself.
+          mode: prep.mode === "auto" && !job.viewedCharts && !prep.hasImages && !job.followUp ? "auto" : "propose",
         };
         const proposal = await deps.proposals.createFromDraft(input);
         proposalId = proposal.id;
@@ -643,7 +753,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
           text = `${input.mode === "auto" ? "I've applied" : "I've proposed"} ${count} change${count === 1 ? "" : "s"}.`;
         }
       }
-      await finish(job, "done", textToParts(text, currentLabels()), { usage, proposalId });
+      await finish(job, "done", replyParts(), { usage, proposalId });
       try {
         const latest = await deps.ledger.latest(job.wid);
         if (latest && latest.id > prep.lastSeen) await deps.store.setLastSeen(chatId, AGENT_HANDLE, latest.id);
@@ -655,7 +765,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
       if (held) appendText(held);
       flush();
       if (job.controller.signal.aborted || isAbort(err)) {
-        await finish(job, "cancelled", textToParts(text, currentLabels()));
+        await finish(job, "cancelled", replyParts());
         return;
       }
       const code = errorCode(err, phase);
@@ -774,6 +884,9 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         cancelled: false,
         started: false,
         steps: [],
+        imageParts: [],
+        viewedCharts: false,
+        pendingImages: [],
         ready: Promise.resolve(),
       });
     },
@@ -793,6 +906,9 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         cancelled: false,
         started: false,
         steps: [],
+        imageParts: [],
+        viewedCharts: false,
+        pendingImages: [],
         ready: Promise.resolve(),
       });
     },

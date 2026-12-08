@@ -13,7 +13,7 @@ export const COMPACTION_INPUT_CHARS = 24000;
  */
 export function createCompactor(model: LanguageModel, maxInputChars = COMPACTION_INPUT_CHARS): Compactor {
   return async (older, previous, signal) => {
-    let transcript = older.map(renderLine).join("\n");
+    let transcript = older.map(m => renderLine(m)).join("\n");
     if (transcript.length > maxInputChars) transcript = transcript.slice(transcript.length - maxInputChars);
     const prompt = [
       previous ? `Current summary:\n${previous}` : "Current summary: (none yet)",

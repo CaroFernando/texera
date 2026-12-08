@@ -264,3 +264,27 @@ describe("WorkflowCanvas run stats", () => {
     expect(onRun).toHaveBeenCalledWith("b");
   });
 });
+
+describe("WorkflowCanvas proposal placement", () => {
+  it("renders a ghost placed on an existing operator at a non-overlapping position", () => {
+    const { container } = render(
+      <WorkflowCanvas
+        doc={docWithTwoOperators()}
+        origin={origin}
+        selection={[]}
+        onSelectionChange={() => {}}
+        preview={{
+          proposalId: "p1",
+          commands: [{ id: "c1", op: "addOperator", operator: op("c"), position: { x: 0, y: 0 }, rationale: "Count" }],
+        }}
+      />,
+    );
+    const ghost = screen.getByText("Count").closest(".react-flow__node") as HTMLElement;
+    const transform = ghost.style.transform; // "translate(Xpx,Ypx)"
+    const [x, y] = transform.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    // Node "a" sits at (0,0) and "b" at (200,0): the ghost must clear both.
+    expect(Math.abs(x - 0) >= 180 || Math.abs(y - 0) >= 150).toBe(true);
+    expect(Math.abs(x - 200) >= 180 || Math.abs(y - 0) >= 150).toBe(true);
+    expect(container.querySelectorAll(".react-flow__node")).toHaveLength(3);
+  });
+});

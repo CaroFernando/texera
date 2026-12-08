@@ -1,5 +1,6 @@
 import {
   AutonomySettingsSchema,
+  layoutAddedOperators,
   DEFAULT_AUTONOMY,
   LOCK_TTL_SECONDS,
   workflowTopic,
@@ -323,7 +324,12 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
     publishLockReleased(wid, await repo.releaseLocks(wid, turnId));
   }
 
-  async function createFromDraft(input: DraftInput): Promise<Proposal> {
+  async function createFromDraft(rawInput: DraftInput): Promise<Proposal> {
+    // Added operators are laid out on free spots before the proposal is stored (the canvas preview shows the same).
+    const input: DraftInput = {
+      ...rawInput,
+      commands: layoutAddedOperators(rawInput.draftContent, rawInput.commands),
+    };
     const { wid } = input;
     const settings = await settingsOf(wid);
     const structural = input.commands.some(c => c.op !== "annotate");
@@ -434,13 +440,18 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
       }
       await safely("release turn locks", () => releaseTurnLocks(wid, input.turnId));
     } else if (auto) {
+      // Added operators are placed against the workflow as it is now (a person may have moved things since the draft).
+      const toApply = layoutAddedOperators(
+        wf === null ? input.draftContent : currentContent(wid, wf.content),
+        input.commands,
+      );
       let result: WriteResult;
       try {
         result = await writer.apply(
           wid,
           input.token,
           { uid: input.requestedBy.uid, name: input.requestedBy.name, email: "", role: "" },
-          input.commands,
+          toApply,
           agentContextOf(record),
         );
       } catch (err) {
@@ -458,8 +469,8 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
         status: "accepted",
         decidedBy: null,
         decidedAt: now(),
-        revertCommands: inverseCommands(result.before, input.commands),
-        appliedRevisions: revisionsAfter(result.after, input.commands),
+        revertCommands: inverseCommands(result.before, toApply),
+        appliedRevisions: revisionsAfter(result.after, toApply),
       });
       await safely("annotations", async () => {
         for (const draft of annotationDrafts) {
@@ -596,7 +607,9 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
       // Not atomic with the check above: an edit landing between the check and this write is not detected.
       // The write validates the commands against the live doc, so a removed target is skipped as an error; a field
       // the proposal sets is overwritten by it.
-      const result = await writer.apply(p.wid, token, user, p.commands, agentContextOf(p));
+      // Added operators are laid out again against the content as it is now, and that is what gets applied and reverted.
+      const applied = layoutAddedOperators(live, p.commands);
+      const result = await writer.apply(p.wid, token, user, applied, agentContextOf(p));
       const structuralIds = p.commands.filter(c => c.op !== "annotate").map(c => c.id);
       const failedIds = new Set(result.errors.map(e => e.commandId));
       if (structuralIds.length > 0 && structuralIds.every(id => failedIds.has(id))) {
@@ -607,8 +620,8 @@ export function createProposalService(deps: ProposalServiceDeps): ProposalServic
       const removed = touchedEntities(p.draftContent ?? live, p.commands).removed;
       // The write is committed: from here on, side effects must not fail the request.
       const accepted = await decide(p, "accepted", user, {
-        revertCommands: inverseCommands(result.before, p.commands),
-        appliedRevisions: revisionsAfter(result.after, p.commands),
+        revertCommands: inverseCommands(result.before, applied),
+        appliedRevisions: revisionsAfter(result.after, applied),
       });
       await safely("activate annotations", () => activateAnnotations(accepted, removed));
       await safely("publish", async () => publishProposal("proposal.updated", accepted));

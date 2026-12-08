@@ -210,3 +210,61 @@ export function fakeRunPort(
       handler?.(run, ctx),
   };
 }
+
+import type { StoredBytes } from "../attachments/port";
+
+/** In-memory attachment store: records what the agent stored and serves bytes for the ids it knows. */
+export function fakeAttachments(initial: Record<string, { bytes: Uint8Array; mediaType: "image/png" }> = {}) {
+  // Attachments are chat-scoped: an entry created for a chat reads only there. Initial entries read anywhere.
+  const files = new Map<string, StoredBytes & { chatId?: string }>(Object.entries(initial));
+  const created: { chatId: string; bytes: Uint8Array; name?: string; width?: number; height?: number; id: string }[] =
+    [];
+  const port: import("../attachments/port").AttachmentPort = {
+    async read(id, chatId) {
+      const file = files.get(id);
+      if (!file || (file.chatId !== undefined && file.chatId !== chatId)) return null;
+      return { bytes: file.bytes, mediaType: file.mediaType };
+    },
+    async create(input) {
+      const id = crypto.randomUUID();
+      files.set(id, { bytes: input.bytes, mediaType: input.mediaType, chatId: input.chatId });
+      created.push({ ...input, id });
+      return {
+        id,
+        chatId: input.chatId,
+        mediaType: input.mediaType,
+        size: input.bytes.length,
+        name: input.name ?? null,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        createdAt: "2026-12-01T00:00:00Z",
+      };
+    },
+  };
+  return { port, created, files };
+}
+
+/** A chart source and renderer for viewChart. `html: null` means no results; `png: null` means rendering failed. */
+export function fakeCharts(
+  opts: {
+    chart?: { html: string; label: string } | null;
+    png?: Uint8Array | null;
+  } = {},
+) {
+  const rendered: string[] = [];
+  const source: import("../render/port").ChartSource = {
+    async latestChart() {
+      if (opts.chart === null) return null;
+      const c = opts.chart ?? { html: "<div>chart</div>", label: "Run #3" };
+      return { html: c.html, from: "agent-run", label: c.label, finishedAt: null };
+    },
+  };
+  const renderer: import("../render/port").ChartRenderer = {
+    async renderHtml(html) {
+      rendered.push(html);
+      if (opts.png === null) return null;
+      return { png: opts.png ?? new Uint8Array([137, 80, 78, 71]), width: 960, height: 600 };
+    },
+  };
+  return { charts: { source, renderer }, rendered };
+}

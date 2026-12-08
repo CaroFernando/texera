@@ -13,6 +13,7 @@ import {
 import { AGENT_HANDLE, AGENT_NAME } from "../agent/profile";
 import type { EventHub } from "../events/hub";
 import { AccessError, type AccessChecker } from "./access";
+import type { AttachmentRepo } from "../attachments/repo";
 import {
   ChatConflict,
   type ChatRepo,
@@ -70,6 +71,13 @@ export interface ChatServiceDeps {
   access: AccessChecker;
   hub: EventHub;
   agent?: AgentHooks;
+  /**
+   * Attachment store: image parts must name an attachment of the same chat. When omitted (tests, demos) image parts
+   * are not checked; wire it in production.
+   */
+  attachments?: Pick<AttachmentRepo, "get">;
+  /** Tests only: skips the image check when no attachment store is wired. */
+  allowUncheckedImages?: boolean;
   now?: () => Date;
 }
 
@@ -149,6 +157,21 @@ export function toMessageDto(
 export function createChatService(deps: ChatServiceDeps): ChatService {
   const { repo, access, hub } = deps;
   const now = deps.now ?? (() => new Date());
+  if (!deps.attachments && !deps.allowUncheckedImages) {
+    throw new Error(
+      "createChatService: attachments is required (image parts must belong to the chat); pass allowUncheckedImages only in tests",
+    );
+  }
+
+  /** Every image part must be an attachment of this chat. */
+  async function assertImagesInChat(chatId: string, parts: Part[]) {
+    if (!deps.attachments) return;
+    for (const part of parts) {
+      if (part.type !== "image") continue;
+      const row = await deps.attachments.get(part.attachmentId);
+      if (!row || row.chatId !== chatId) throw new ServiceError(400, "bad_request", "image not found in this chat");
+    }
+  }
 
   const publish = (topic: string, frame: ServerFrame) => hub.publish(topic, frame);
 
@@ -335,6 +358,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       const chat = await loadChat(chatId);
       await access.check(user, token, chat.wid);
       if (chat.archivedAt) throw new ServiceError(409, "conflict", "This chat is archived");
+      await assertImagesInChat(chatId, req.parts);
 
       if (req.threadRootId) {
         const root = await repo.getMessage(req.threadRootId);
@@ -403,6 +427,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       const { msg } = await loadMessageForUser(user, token, messageId);
       assertAuthor(user, msg);
       if (msg.deletedAt) throw new ServiceError(409, "conflict", "The message was deleted");
+      await assertImagesInChat(msg.chatId, parts);
       const row = await repo.editMessage(messageId, parts, now());
       const message = await hydrateOne(row);
       publish(chatTopic(row.chatId), { type: "message.updated", topic: chatTopic(row.chatId), message });

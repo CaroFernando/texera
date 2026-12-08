@@ -359,3 +359,26 @@ export const agentRun = v2Schema.table(
     uniqueIndex("agent_run_wid_number_uq").on(table.wid, table.number),
   ],
 );
+
+/* ------------------------------------------------------------ attachments ------------------------------------------------------------ */
+
+/** Images in chat messages (pasted by people or rendered by the agent). */
+export const attachment = v2Schema.table(
+  "attachment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    mediaType: text("media_type").notNull(),
+    size: integer("size").notNull(),
+    name: text("name"),
+    width: integer("width"),
+    height: integer("height"),
+    bytes: bytea("bytes").notNull(),
+    /** uid of the uploader, or null for agent-rendered images. */
+    createdByUid: integer("created_by_uid"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [index("attachment_chat_idx").on(table.chatId)],
+);

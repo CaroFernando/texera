@@ -3,9 +3,10 @@
  * (back arrow), including Figma-style comment threads started from the canvas.
  */
 import type { Chat, Member, Part } from "@texera-v2/protocol";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  ChatImagesProvider,
   ChannelHeader,
   ChannelView,
   Composer,
@@ -15,6 +16,8 @@ import {
   TypingIndicator,
 } from "@/features/chat";
 import {
+  useChatImageResolver,
+  useUploadAttachment,
   useCancelTurn,
   useChannel,
   useCreateChat,
@@ -82,9 +85,26 @@ export function ChatPanel(props: ChatPanelProps) {
     />
   );
 
-  if (props.draftComment) return <DraftCommentView {...props} chatTitle={chat?.title ?? "general"} />;
-  if (props.threadRootId) return <ThreadPane {...props} chatTitle={chat?.title ?? "general"} />;
-  return <ChannelPane {...props} header={header} meUid={meUid} />;
+  const resolveAttachment = useChatImageResolver();
+  const resolveImage = useCallback(
+    (id: string) => {
+      const st = resolveAttachment(id);
+      return {
+        url: st.url,
+        loading: st.loading,
+        error: st.error ? st.error.message || "Image unavailable" : undefined,
+      };
+    },
+    [resolveAttachment],
+  );
+  const pane = props.draftComment ? (
+    <DraftCommentView {...props} chatTitle={chat?.title ?? "general"} />
+  ) : props.threadRootId ? (
+    <ThreadPane {...props} chatTitle={chat?.title ?? "general"} />
+  ) : (
+    <ChannelPane {...props} header={header} meUid={meUid} />
+  );
+  return <ChatImagesProvider resolve={resolveImage}>{pane}</ChatImagesProvider>;
 }
 
 /** Selection (channel composer only) and the selected computing unit, or nothing. */
@@ -92,6 +112,15 @@ function messageContext(props: ChatPanelProps, withSelection = true) {
   const selection = withSelection && props.selection.length ? props.selection.map(s => s.id) : undefined;
   const cuid = props.cuid ?? undefined;
   return selection || cuid ? { ...(selection ? { selection } : {}), ...(cuid ? { cuid } : {}) } : undefined;
+}
+
+/** Uploads a pasted/dropped image into the chat and returns what the composer needs for the image part. */
+function useImageUpload(chatId: string) {
+  const { mutateAsync } = useUploadAttachment(chatId);
+  return async (file: File) => {
+    const img = await mutateAsync(file);
+    return { attachmentId: img.attachmentId, width: img.width ?? undefined, height: img.height ?? undefined };
+  };
 }
 
 function typingNames(typing: ChatPanelProps["typing"], chatId: string, threadRootId: string | null): string[] {
@@ -143,6 +172,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
   const { activeChatId, meUid } = props;
   const channel = useChannel(activeChatId);
   const send = useSendMessage(activeChatId);
+  const upload = useImageUpload(activeChatId);
   const markRead = useMarkRead(activeChatId);
   const { actions, error, clearError } = useMessageActions();
   const mentionable = useMemo(() => props.members.filter(m => m.uid !== meUid), [props.members, meUid]);
@@ -202,6 +232,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
             }}
           />
           <Composer
+            onUploadImage={upload}
             members={mentionable}
             agents={AGENTS}
             operators={props.operators}
@@ -226,6 +257,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
   const rootId = props.threadRootId!;
   const thread = useThread(rootId);
   const send = useSendMessage(props.activeChatId);
+  const upload = useImageUpload(props.activeChatId);
   const { actions, error, clearError } = useMessageActions();
   const mentionable = useMemo(() => props.members.filter(m => m.uid !== props.meUid), [props.members, props.meUid]);
 
@@ -255,6 +287,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
           {...actions}
           composer={
             <Composer
+              onUploadImage={upload}
               members={mentionable}
               agents={AGENTS}
               operators={props.operators}
@@ -278,6 +311,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
 function DraftCommentView(props: ChatPanelProps & { chatTitle: string }) {
   const draft = props.draftComment!;
   const send = useSendMessage(props.activeChatId);
+  const upload = useImageUpload(props.activeChatId);
   const mentionable = useMemo(() => props.members.filter(m => m.uid !== props.meUid), [props.members, props.meUid]);
   return (
     <div className="flex h-full flex-col">
@@ -300,6 +334,7 @@ function DraftCommentView(props: ChatPanelProps & { chatTitle: string }) {
       </div>
       <div className="px-3 pb-3">
         <Composer
+          onUploadImage={upload}
           members={mentionable}
           agents={AGENTS}
           operators={props.operators}

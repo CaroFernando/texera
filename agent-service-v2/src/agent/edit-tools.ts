@@ -14,7 +14,7 @@ import type { ProposalPort } from "../proposals/port";
 import type { MetadataService } from "../texera/metadata";
 import type { Draft } from "./draft";
 import { evaluate, isUdfOperator, type SchemaInfo } from "./policy";
-import { validateValues } from "./values";
+import { dropPlaceholders, validateValues } from "./values";
 import type { StepInfo, Toolkit } from "./tools";
 import { operatorName } from "./workflow-view";
 
@@ -83,6 +83,11 @@ function heldMessage(name: string, holder: { kind: "proposal" | "turn"; agentNam
   const who =
     holder.kind === "proposal" ? `a pending proposal by ${holder.agentName}` : `another turn by ${holder.agentName}`;
   return `${name} is locked by ${who}. Work around it, or tell the user it is held.`;
+}
+
+/** Tells the model what was removed from its arguments (empty placeholder entries). */
+function droppedNote(dropped: string[]): { note?: string } {
+  return dropped.length > 0 ? { note: `Dropped empty placeholder entries from ${dropped.join(", ")}.` } : {};
 }
 
 const cmdId = () => `cmd-${crypto.randomUUID()}`;
@@ -164,6 +169,7 @@ export function createEditTools(deps: EditToolDeps): Toolkit {
           const allowed = allowedKeys(schema);
           const bad = Object.keys(input.properties ?? {}).filter(k => !allowed.includes(k));
           if (bad.length > 0) return { error: unknownKeysMessage(input.operatorType, bad, allowed) };
+          // The model's values are checked as given: a placeholder like [{}] is an error that says what to change.
           const valueErrors = validateValues(schema, input.properties ?? {});
           if (valueErrors.length > 0) return { error: `Invalid value: ${valueErrors.join("; ")}.` };
 
@@ -174,7 +180,9 @@ export function createEditTools(deps: EditToolDeps): Toolkit {
           const position = placementAfter(view, anchor ?? null, k);
 
           const op = newOperatorFromSchema(schema, crypto.randomUUID(), input.displayName);
-          op.operatorProperties = { ...op.operatorProperties, ...(input.properties ?? {}) };
+          // Defaults from the schema may hold empty placeholders that are invalid on their own: they are dropped.
+          const defaults = dropPlaceholders(op.operatorProperties);
+          op.operatorProperties = { ...defaults.values, ...(input.properties ?? {}) };
           const addCmd = {
             id: cmdId(),
             op: "addOperator",
@@ -217,6 +225,7 @@ export function createEditTools(deps: EditToolDeps): Toolkit {
             ok: true,
             operatorId: op.operatorID,
             linked,
+            ...droppedNote(defaults.dropped),
             step: { label: `Proposed adding ${nameOf(op)}`, operatorIds: [op.operatorID] },
           };
         }),
@@ -253,7 +262,10 @@ export function createEditTools(deps: EditToolDeps): Toolkit {
             isUdf: isUdfOperator(op.operatorType, schema?.additionalMetadata.operatorGroupName),
           });
           if (err) return { error: err };
-          return { ok: true, step: { label: `Proposed changing ${nameOf(op)}`, operatorIds: [op.operatorID] } };
+          return {
+            ok: true,
+            step: { label: `Proposed changing ${nameOf(op)}`, operatorIds: [op.operatorID] },
+          };
         }),
     }),
 

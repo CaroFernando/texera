@@ -3,6 +3,7 @@ import {
   EMPTY_WORKFLOW_CONTENT,
   applyCommands,
   canonicalJson,
+  layoutAddedOperators,
   type Command,
   type OperatorLink,
   type OperatorPredicate,
@@ -84,8 +85,13 @@ export function graphToContent(graph: WorkflowGraph): WorkflowContent {
   };
 }
 
-/** Builds the overlay plan: diffs the workflow before and after `commands`, and attaches each command's rationale. */
-export function buildPreview(before: WorkflowContent, commands: Command[]): PreviewPlan {
+/**
+ * Builds the overlay plan: diffs the workflow before and after `commands`, and attaches each command's rationale.
+ * Added operators are placed with `layoutAddedOperators` against the current canvas, the same placement the
+ * server uses at accept, so ghosts never sit on top of existing operators or of each other.
+ */
+export function buildPreview(before: WorkflowContent, proposed: Command[]): PreviewPlan {
+  const commands = layoutAddedOperators(before, proposed);
   const result = applyCommands(before, commands);
   const after = result.content;
   const applied = new Set(result.applied);

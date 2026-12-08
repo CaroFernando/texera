@@ -121,7 +121,7 @@ export function createTestChat(
   const hub = createEventHub();
   const texera = createFakeTexera(opts.workflows ?? { 7: { owner: "alice", shares: [] } }, opts.grants ?? { 1: [7] });
   const access = createAccessChecker(texera.client, { ttlMs: opts.accessTtlMs, now: opts.accessNow });
-  const service = createChatService({ repo, access, hub, now: clock, agent: opts.agent });
+  const service = createChatService({ repo, access, hub, now: clock, agent: opts.agent, allowUncheckedImages: true });
   const lookup = createFakeLookup(opts.users ?? []);
   const chat: ChatRouteDeps = {
     jwtSecret: TEST_SECRET,

@@ -327,7 +327,7 @@ describe("other edit tools", () => {
       (await s.run("setProperties", { operatorId: "op-1", set: { predicate: "a > 5" }, rationale: "ok" })).ok,
     ).toBe(true);
     expect(await s.run("setProperties", { operatorId: "op-1", set: { predicate: 5 }, rationale: "bad" })).toEqual({
-      error: "Invalid value: predicate must be string.",
+      error: "Invalid value: predicate must be string; got 5.",
     });
     expect(
       (
@@ -335,6 +335,6 @@ describe("other edit tools", () => {
           error: string;
         }
       ).error,
-    ).toBe("Invalid value: predicate must be string.");
+    ).toBe("Invalid value: predicate must be string; got false.");
   });
 });

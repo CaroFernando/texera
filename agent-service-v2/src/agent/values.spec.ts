@@ -28,9 +28,9 @@ describe("validateValues", () => {
   });
 
   it("reports invalid values in plain words, with the field name", () => {
-    expect(validateValues(typed, { count: -1 })).toEqual(["count must be >= 0"]);
-    expect(validateValues(typed, { mode: "medium" })).toEqual(["mode must be equal to one of the allowed values"]);
-    expect(validateValues(typed, { nested: { flag: "yes" } })).toEqual(["nested.flag must be boolean"]);
+    expect(validateValues(typed, { count: -1 })).toEqual(["count must be >= 0; got -1"]);
+    expect(validateValues(typed, { mode: "medium" })).toEqual(['mode must be one of "fast", "slow"; got "medium"']);
+    expect(validateValues(typed, { nested: { flag: "yes" } })).toEqual(['nested.flag must be boolean; got "yes"']);
   });
 
   it("reports at most three problems", () => {

@@ -1,6 +1,7 @@
 import { DEFAULT_AUTONOMY, LOCK_TTL_SECONDS, type SessionUser } from "@texera-v2/protocol";
 import { describe, expect, it } from "vitest";
 import { operator } from "../collab/fixtures";
+import { layoutAddedOperators } from "@texera-v2/protocol";
 import { ProposalError } from "./service";
 import { TURN_LOCK_TTL_SECONDS } from "./service";
 import {
@@ -598,5 +599,46 @@ describe("proposal service: runExclusive", () => {
     await h.service.createFromDraft(draftOf(h, [setProps("a", { x: 1 })]));
     const count = await h.service.runExclusive(WID, locked => locked.staleAllPending(WID, ANA, "restored"));
     expect(count).toBe(1);
+  });
+});
+
+describe("proposal service: canvas layout of added operators", () => {
+  it("the draft stores added operators on a free spot, not on top of an existing one", async () => {
+    const h = harness();
+    h.texera.state.content.operatorPositions = { a: { x: 0, y: 0 } };
+    const p = await h.service.createFromDraft(draftOf(h, [addOp("c")]));
+    const position = (p.commands[0] as { position: { x: number; y: number } }).position;
+    expect(position).not.toEqual({ x: 10, y: 20 });
+    expect(position).not.toEqual({ x: 0, y: 0 });
+  });
+
+  it("accept lays out again against the current content and applies the laid-out position", async () => {
+    const h = harness();
+    const p = await h.service.createFromDraft(draftOf(h, [addOp("c")]));
+    const stored = (p.commands[0] as { position: { x: number; y: number } }).position;
+    // Someone puts an operator where the draft put the new one.
+    h.texera.state.content.operatorPositions = { ...h.texera.state.content.operatorPositions, b: stored };
+    const expected = layoutAddedOperators(h.texera.state.content, p.commands)[0] as { position: unknown };
+    await h.service.accept(ANA, ANA_TOKEN, p.id);
+    const applied = h.writer.calls[0].commands[0] as { position: { x: number; y: number } };
+    expect(applied.position).toEqual(expected.position);
+    expect(applied.position).not.toEqual(stored);
+  });
+});
+
+describe("proposal service: auto mode lays out against the current content", () => {
+  it("an auto draft is placed against the workflow as it is when applied, not as it was when drafted", async () => {
+    const h = harness();
+    await h.service.updateSettings(ANA, ANA_TOKEN, WID, { edit: "auto" });
+    const draft = draftOf(h, [addOp("c")]);
+    const draftSpot = (layoutAddedOperators(draft.draftContent, [addOp("c")])[0] as { position: unknown }).position;
+    // Someone moves an operator onto the spot the draft chose, after the draft was made.
+    h.texera.state.content.operatorPositions = { ...h.texera.state.content.operatorPositions, b: draftSpot as never };
+    const expected = (layoutAddedOperators(h.texera.state.content, [addOp("c")])[0] as { position: unknown }).position;
+    const p = await h.service.createFromDraft(draft);
+    expect(p.status).toBe("accepted");
+    const applied = h.writer.calls[0].commands[0] as { position: unknown };
+    expect(applied.position).toEqual(expected);
+    expect(applied.position).not.toEqual(draftSpot);
   });
 });

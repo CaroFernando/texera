@@ -1,6 +1,7 @@
 import type { Part } from "@texera-v2/protocol";
 import { colorFor } from "@/components/ui/avatar-utils";
 import { cn } from "@/components/ui/cn";
+import { ChatImage } from "./ChatImages";
 
 /** Live operator lookup and hover/select callbacks shared by every operator reference in a message. */
 export interface OperatorHandlers {
@@ -68,7 +69,10 @@ export function Parts({ parts, ...handlers }: { parts: Part[] } & OperatorHandle
             </span>
           );
         }
-        return <OperatorChip key={i} operatorId={p.operatorId} label={p.label} {...handlers} />;
+        if (p.type === "operatorRef") {
+          return <OperatorChip key={i} operatorId={p.operatorId} label={p.label} {...handlers} />;
+        }
+        return <ChatImage key={i} attachmentId={p.attachmentId} alt={p.alt} width={p.width} height={p.height} />;
       })}
     </span>
   );

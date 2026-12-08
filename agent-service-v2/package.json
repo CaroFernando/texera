@@ -12,6 +12,7 @@
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
     "start": "tsx --env-file-if-exists=.env src/server.ts",
     "test": "vitest run",
+    "test:chrome": "TX2_CHROME_TESTS=1 vitest run src/render/chrome.integration.spec.ts",
     "typecheck": "tsc --noEmit",
     "lint": "prettier --check .",
     "format": "prettier --write .",

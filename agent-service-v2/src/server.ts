@@ -56,6 +56,11 @@ import { createRunService } from "./runs/service";
 import { createVersionService } from "./versions/service";
 import { createVersionWriter } from "./versions/writer";
 import { versionRoutes } from "./versions/routes";
+import { createDrizzleAttachmentRepo } from "./attachments/repo";
+import { attachmentRoutes } from "./attachments/routes";
+import { createAttachmentService } from "./attachments/service";
+import { createChartRenderer } from "./render/chart";
+import { createChartSource } from "./render/chart-source";
 
 const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -87,13 +92,16 @@ async function main() {
 
   const chatHub = createEventHub();
   const chatRepo = createDrizzleChatRepo(db);
+  const accessChecker = createAccessChecker(texera);
+  const attachmentRepo = createDrizzleAttachmentRepo(db);
   // The runner needs the chat service and the service needs the runner (mentions and cancel): the runner is
   // created right after the service and reached through this ref.
   const agentRef: { runner?: AgentRunner } = {};
   const chatService = createChatService({
     repo: chatRepo,
-    access: createAccessChecker(texera),
+    access: accessChecker,
     hub: chatHub,
+    attachments: attachmentRepo,
     agent: {
       onMention: ({ trigger, ...rest }) => {
         agentRef.runner
@@ -153,6 +161,27 @@ async function main() {
     listChatIds: async wid => (await chatRepo.listChats(wid)).filter(c => c.archivedAt === null).map(c => c.id),
   });
 
+  const attachments = createAttachmentService({
+    repo: attachmentRepo,
+    chats: chatRepo,
+    access: accessChecker,
+  });
+  // Chat images expire after 90 days: purge at startup and then once a day.
+  const purgeImages = async () => {
+    try {
+      const purged = await attachments.purgeOldAttachments();
+      if (purged) logger.info({ purged }, "purged old chat images");
+    } catch (err) {
+      logger.error({ err: safeErr(err) }, "could not purge old chat images");
+    }
+  };
+  await purgeImages();
+  setInterval(() => void purgeImages(), 24 * 60 * 60 * 1000).unref();
+  const charts = {
+    source: createChartSource({ runRepo, resultsEndpoint: process.env.RESULT_SERVICE_ENDPOINT }),
+    renderer: createChartRenderer(),
+  };
+
   const modelId = resolveModelId(env.LLM_MODEL, DEFAULT_AGENT_MODEL);
   const llm = { baseURL: env.LLM_BASE_URL, apiKey: env.LLM_API_KEY, providerName: env.LLM_PROVIDER_NAME };
   const runner = createAgentRunner({
@@ -171,6 +200,8 @@ async function main() {
     contextChars: env.AGENT_CONTEXT_CHARS,
     proposals,
     runs,
+    attachments,
+    charts,
     // Internal read for follow-up reports (the run's own user started the turn; no extra access check).
     results: async (runId, operatorId) => {
       const run = await runRepo.getRun(runId);
@@ -209,6 +240,7 @@ async function main() {
   app.route("/", proposalRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: proposals }));
   app.route("/", runRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: runs }));
   app.route("/", versionRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: versions }));
+  app.route("/", attachmentRoutes({ jwtSecret: env.AUTH_JWT_SECRET, service: attachments }));
 
   const server = serve({ fetch: app.fetch, port: env.PORT }, info => {
     logger.info({ url: `http://localhost:${info.port}/api/v2/health` }, "agent-service-v2 listening");

@@ -16,3 +16,4 @@ export { suggestedPrompts } from "./prompts";
 export { TypingIndicator } from "./TypingIndicator";
 export { buildParts, activeTrigger } from "./composer-model";
 export { dayLabel, formatTime, groupMessages } from "./format";
+export { ChatImagesProvider } from "./ChatImages";

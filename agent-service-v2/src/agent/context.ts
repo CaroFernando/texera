@@ -1,5 +1,5 @@
 import type { ModelMessage } from "ai";
-import type { Part } from "@texera-v2/protocol";
+import { MAX_ATTACHMENT_BYTES, type Part } from "@texera-v2/protocol";
 
 /** A chat message as the agent sees it. Deleted and in-progress agent messages are left out by the caller. */
 export interface ConversationMessage {
@@ -42,12 +42,27 @@ export interface ContextInput {
   editMode?: string;
   /** For a follow-up turn: the finished run's status, operators and sample rows. */
   runReport?: string;
+  /** Bytes of an image part, or null when missing. Without it images go to the model as text only. */
+  loadImage?: (attachmentId: string) => Promise<ImagePayload | null>;
+  /** Images sent to the model, newest first; the rest appear as "[image: …]" text. Default 4. */
+  maxImages?: number;
+  /** Larger images are not sent. Default 5 MiB. */
+  maxImageBytes?: number;
   /** Cancels compaction along with the turn. */
   abortSignal?: AbortSignal;
 }
 
+export interface ImagePayload {
+  bytes: Uint8Array;
+  mediaType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+}
+
+export const MAX_CONTEXT_IMAGES = 4;
+
 export interface ContextResult {
   messages: ModelMessage[];
+  /** Images sent as image content in this context. */
+  imageCount: number;
   /** The summary to use from now on. Differs from the input when compaction ran. */
   summary: SummaryState | null;
   /** Messages that fell out of the window and could not be summarized. */
@@ -60,20 +75,22 @@ export function hhmm(d: Date): string {
   return d.toISOString().slice(11, 16);
 }
 
-/** Plain text of parts: mentions as @name, operator refs as #label [[op:id]] so the model can cite them. */
-export function partsToPlain(parts: Part[]): string {
+/** Plain text of parts: mentions as @name, operator refs as #label [[op:id]] so the model can cite them, images as [image: alt]. */
+export function partsToPlain(parts: Part[], unavailable?: Set<string>): string {
   return parts
     .map(p => {
       if (p.type === "text") return p.text;
       if (p.type === "mention") return `@${p.target.name}`;
-      return `#${p.label} [[op:${p.operatorId}]]`;
+      if (p.type === "operatorRef") return `#${p.label} [[op:${p.operatorId}]]`;
+      if (unavailable?.has(p.attachmentId)) return "[image unavailable]";
+      return `[image${p.alt ? `: ${p.alt}` : ""}]`;
     })
     .join("")
     .trim();
 }
 
-export function renderLine(m: ConversationMessage): string {
-  return `${m.authorName} (${hhmm(m.createdAt)}): ${partsToPlain(m.parts)}`;
+export function renderLine(m: ConversationMessage, unavailable?: Set<string>): string {
+  return `${m.authorName} (${hhmm(m.createdAt)}): ${partsToPlain(m.parts, unavailable)}`;
 }
 
 /** True when the summary already covers this message. */
@@ -147,10 +164,44 @@ export async function buildContext(input: ContextInput): Promise<ContextResult> 
     });
   }
 
+  // The newest images in the kept messages go to the model as image content (at most maxImages that can be sent;
+  // oversized or missing ones do not count). The rest stay "[image: …]" text.
+  const maxImages = input.maxImages ?? MAX_CONTEXT_IMAGES;
+  const maxBytes = input.maxImageBytes ?? MAX_ATTACHMENT_BYTES;
+  const payloads = new Map<string, ImagePayload | null>();
+  const wanted = new Set<string>();
+  for (let i = kept.length - 1; i >= 0 && wanted.size < maxImages; i--) {
+    for (const p of kept[i].parts) {
+      if (p.type !== "image" || wanted.size >= maxImages) continue;
+      if (!payloads.has(p.attachmentId)) {
+        const got = input.loadImage ? await input.loadImage(p.attachmentId).catch(() => null) : null;
+        payloads.set(p.attachmentId, got && got.bytes.length <= maxBytes ? got : null);
+      }
+      if (payloads.get(p.attachmentId)) wanted.add(`${kept[i].id}:${p.attachmentId}`);
+    }
+  }
+  let imageCount = 0;
+
+  // Images that were wanted but could not be loaded (other chat, missing, too large) read as unavailable.
+  const unavailable = new Set([...payloads].filter(([, v]) => v === null).map(([k]) => k));
   let userLines: string[] = [];
+  let userImages: ImagePayload[] = [];
   const flushUser = () => {
-    if (userLines.length > 0) messages.push({ role: "user", content: userLines.join("\n") });
+    if (userLines.length === 0) return;
+    const text = userLines.join("\n");
+    if (userImages.length === 0) {
+      messages.push({ role: "user", content: text });
+    } else {
+      messages.push({
+        role: "user",
+        content: [
+          { type: "text", text },
+          ...userImages.map(img => ({ type: "image" as const, image: img.bytes, mediaType: img.mediaType })),
+        ],
+      });
+    }
     userLines = [];
+    userImages = [];
   };
   for (const m of kept) {
     if (m.authorKind === "agent") {
@@ -158,7 +209,15 @@ export async function buildContext(input: ContextInput): Promise<ContextResult> 
       const text = partsToPlain(m.parts);
       if (text) messages.push({ role: "assistant", content: text });
     } else {
-      userLines.push(renderLine(m));
+      userLines.push(renderLine(m, unavailable));
+      for (const p of m.parts) {
+        if (p.type !== "image" || !wanted.has(`${m.id}:${p.attachmentId}`)) continue;
+        const payload = payloads.get(p.attachmentId);
+        if (payload) {
+          userImages.push(payload);
+          imageCount++;
+        }
+      }
     }
   }
   flushUser();
@@ -173,7 +232,17 @@ export async function buildContext(input: ContextInput): Promise<ContextResult> 
 
   return {
     messages,
+    imageCount,
     summary,
     omitted,
   };
+}
+
+/** The same messages with images removed (the retry when a provider refuses images). */
+export function withoutImages(messages: ModelMessage[]): ModelMessage[] {
+  return messages.map(m => {
+    if (m.role !== "user" || typeof m.content === "string") return m;
+    const text = m.content.flatMap(p => (p.type === "text" ? [p.text] : [])).join("\n");
+    return { role: "user", content: text };
+  });
 }

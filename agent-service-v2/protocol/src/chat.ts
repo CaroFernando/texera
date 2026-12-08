@@ -24,6 +24,14 @@ export const PartSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mention"), target: MentionTargetSchema }),
   /** `label` is the operator's name when sent, so the message stays readable if it is renamed or deleted. */
   z.object({ type: z.literal("operatorRef"), operatorId: z.string().min(1).max(200), label: shortText }),
+  /** An uploaded image (pasted screenshot, or a chart the agent rendered). Bytes live in the attachment store. */
+  z.object({
+    type: z.literal("image"),
+    attachmentId: z.string().uuid(),
+    alt: shortText.optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
 ]);
 export type Part = z.infer<typeof PartSchema>;
 
@@ -188,10 +196,41 @@ function textLength(parts: Part[]): number {
 /** Plain text of a message (mentions as @name, operator refs as #label). */
 export function partsText(parts: Part[]): string {
   return parts
-    .map(p => (p.type === "text" ? p.text : p.type === "mention" ? `@${p.target.name}` : `#${p.label}`))
+    .map(p =>
+      p.type === "text"
+        ? p.text
+        : p.type === "mention"
+          ? `@${p.target.name}`
+          : p.type === "operatorRef"
+            ? `#${p.label}`
+            : `[image${p.alt ? `: ${p.alt}` : ""}]`,
+    )
     .join("")
     .trim();
 }
+
+/* ------------------------------------------------------------ attachments ------------------------------------------------------------ */
+
+/** Images people paste into the chat, and charts the agent renders. */
+export const ATTACHMENT_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+/**
+ * POST /api/v2/chats/:id/attachments   raw body, Content-Type one of ATTACHMENT_MEDIA_TYPES, ?name= (optional)
+ *   → 201 Attachment (413 too large, 415 wrong type, 403/404 like the chat)
+ * GET  /api/v2/attachments/:id          → the bytes with their Content-Type (access = access to its chat)
+ */
+export const AttachmentSchema = z.object({
+  id: z.string().uuid(),
+  chatId: z.string(),
+  mediaType: z.enum(ATTACHMENT_MEDIA_TYPES),
+  size: z.number().int(),
+  name: z.string().nullable(),
+  width: z.number().int().nullable(),
+  height: z.number().int().nullable(),
+  createdAt: z.string(),
+});
+export type Attachment = z.infer<typeof AttachmentSchema>;
 
 /* ------------------------------------------------------------ event socket ------------------------------------------------------------ */
 

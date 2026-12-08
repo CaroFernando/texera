@@ -6,7 +6,11 @@ import {
   type OperatorPredicate,
   type WorkflowContent,
 } from "@texera-v2/protocol";
+import { NODE_BOX, LAYOUT_STEP } from "@texera-v2/protocol";
 import { buildPreview, formatPreviewValue, graphToContent, propertyChanges } from "./preview-mapping";
+
+const overlapping = (p: { x: number; y: number }, q: { x: number; y: number }) =>
+  Math.abs(p.x - q.x) < NODE_BOX.width && Math.abs(p.y - q.y) < NODE_BOX.height;
 
 function op(id: string, props: Record<string, unknown> = {}): OperatorPredicate {
   return {
@@ -84,7 +88,31 @@ describe("buildPreview", () => {
     expect(plan.links.l2).toEqual({ kind: "added", rationales: ["Feed the count"], changes: [] });
     expect(plan.ghostOperators.map(o => o.operatorID)).toEqual(["c"]);
     expect(plan.ghostLinks.map(l => l.linkID)).toEqual(["l2"]);
-    expect(plan.content.operatorPositions.c).toEqual({ x: 400, y: 0 });
+    // Placed one step right of "b", its upstream (layoutAddedOperators), not at the drafted x=400.
+    expect(plan.content.operatorPositions.c).toEqual({ x: 460, y: 0 });
+  });
+
+  it("places an added operator that lands on an existing one at a free spot", () => {
+    const plan = buildPreview(workflow(), [
+      { id: "c1", op: "addOperator", operator: op("c"), position: { x: 0, y: 0 }, rationale: "Count" },
+    ]);
+    const spot = plan.content.operatorPositions.c;
+    expect(overlapping(spot, { x: 0, y: 0 })).toBe(false);
+    expect(overlapping(spot, { x: 200, y: 0 })).toBe(false);
+  });
+
+  it("places an operator chained to an upstream one to the right of it", () => {
+    const plan = buildPreview(workflow(), [
+      { id: "c1", op: "addOperator", operator: op("x"), position: { x: 0, y: 0 }, rationale: "" },
+      { id: "c2", op: "addOperator", operator: op("y"), position: { x: 0, y: 0 }, rationale: "" },
+      { id: "c3", op: "addLink", link: link("lx", "b", "x"), rationale: "" },
+      { id: "c4", op: "addLink", link: link("ly", "x", "y"), rationale: "" },
+    ]);
+    const pos = plan.content.operatorPositions;
+    expect(pos.x.x).toBe(200 + LAYOUT_STEP.x);
+    expect(pos.x.y).toBe(0);
+    expect(pos.y.x).toBe(pos.x.x + LAYOUT_STEP.x);
+    expect(overlapping(pos.x, pos.y)).toBe(false);
   });
 
   it("marks modified operators with the property diff", () => {

@@ -1,11 +1,13 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { Member, Part } from "@texera-v2/protocol";
-import { ArrowUp, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { ATTACHMENT_MEDIA_TYPES, type Member, type Part } from "@texera-v2/protocol";
+import { ArrowUp, Image as ImageIcon, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/components/ui/cn";
 import { activeTrigger, buildParts, type ComposerToken, type Trigger } from "./composer-model";
+import { attachmentProblem, type UploadedImage } from "./image-model";
+import { PendingImages, type PendingImage } from "./PendingImages";
 
 /** Minimum gap between two onTyping calls. */
 export const TYPING_THROTTLE_MS = 3000;
@@ -28,6 +30,11 @@ export interface ComposerProps {
    * resolve, and stays with an inline error on reject.
    */
   onSend: (parts: Part[], opts: { alsoToChannel: boolean }) => void | Promise<unknown>;
+  /**
+   * Uploads a picked, pasted or dropped image. Without it the attach button is hidden and pastes and drops
+   * are ignored.
+   */
+  onUploadImage?: (file: File) => Promise<UploadedImage>;
   onTyping?: () => void;
 }
 
@@ -104,6 +111,7 @@ export function Composer({
   showAlsoToChannel = false,
   channelName,
   onSend,
+  onUploadImage,
   onTyping,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -118,7 +126,79 @@ export function Composer({
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [images, setImagesState] = useState<PendingImage[]>([]);
+  const imagesRef = useRef<PendingImage[]>([]);
+  const nextImageKey = useRef(0);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const lastTyping = useRef(Number.NEGATIVE_INFINITY);
+
+  const commitImages = (next: PendingImage[]) => {
+    imagesRef.current = next;
+    setImagesState(next);
+  };
+  const revokePreview = (img: PendingImage) => {
+    if (img.previewUrl.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(img.previewUrl);
+    }
+  };
+
+  // Release the thumbnails' object URLs when the composer unmounts.
+  useEffect(() => {
+    return () => imagesRef.current.forEach(revokePreview);
+  }, []);
+
+  const addFiles = (files: File[]) => {
+    if (!onUploadImage) return;
+    let problem: string | null = null;
+    for (const file of files) {
+      const reason = attachmentProblem(file);
+      if (reason) {
+        problem = reason;
+        continue;
+      }
+      const key = `img-${nextImageKey.current++}`;
+      const previewUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : "";
+      commitImages([...imagesRef.current, { key, name: file.name, previewUrl, status: "uploading" }]);
+      onUploadImage(file).then(
+        uploaded =>
+          commitImages(
+            imagesRef.current.map(i =>
+              i.key === key
+                ? {
+                    ...i,
+                    status: "done",
+                    attachmentId: uploaded.attachmentId,
+                    width: uploaded.width,
+                    height: uploaded.height,
+                  }
+                : i,
+            ),
+          ),
+        (err: unknown) =>
+          commitImages(
+            imagesRef.current.map(i =>
+              i.key === key
+                ? { ...i, status: "error", error: err instanceof Error ? err.message : "Upload failed" }
+                : i,
+            ),
+          ),
+      );
+    }
+    setImageError(problem);
+  };
+
+  const removeImage = (key: string) => {
+    const img = imagesRef.current.find(i => i.key === key);
+    if (img) revokePreview(img);
+    commitImages(imagesRef.current.filter(i => i.key !== key));
+  };
+
+  const clearSentImages = (keys: string[]) => {
+    for (const img of imagesRef.current) if (keys.includes(img.key)) revokePreview(img);
+    commitImages(imagesRef.current.filter(i => !keys.includes(i.key)));
+  };
 
   const trigger = activeTrigger(text, caret);
   const options = trigger ? buildOptions(trigger, members, agents, operators) : [];
@@ -158,13 +238,26 @@ export function Composer({
 
   const send = () => {
     if (disabled || sendingRef.current) return;
-    const parts = buildParts(text, tokens);
+    if (imagesRef.current.some(i => i.status === "uploading")) return;
+    const sent = imagesRef.current.filter(i => i.status === "done" && i.attachmentId);
+    const sentKeys = sent.map(i => i.key);
+    const imageParts = sent.map(
+      i =>
+        ({
+          type: "image",
+          attachmentId: i.attachmentId!,
+          ...(i.width ? { width: i.width } : {}),
+          ...(i.height ? { height: i.height } : {}),
+        }) as Part,
+    );
+    const parts = [...buildParts(text, tokens), ...imageParts];
     if (parts.length === 0) return;
     const sentText = text;
     const result: unknown = onSend(parts, { alsoToChannel: showAlsoToChannel && alsoToChannel });
     if (!isPromiseLike(result)) {
       setSendError(null);
       resetDraft();
+      clearSentImages(sentKeys);
       return;
     }
     sendingRef.current = true;
@@ -175,6 +268,7 @@ export function Composer({
         sendingRef.current = false;
         setSending(false);
         setSendError(null);
+        clearSentImages(sentKeys);
         // Keep anything the user typed while the send was pending.
         if (textRef.current === sentText) resetDraft();
       },
@@ -190,6 +284,7 @@ export function Composer({
   const onChange = (value: string, selectionStart: number) => {
     textRef.current = value;
     setSendError(null);
+    setImageError(null);
     setText(value);
     setCaret(selectionStart);
     setDismissed(false);
@@ -232,7 +327,9 @@ export function Composer({
     }
   };
 
-  const canSend = !disabled && text.trim().length > 0;
+  const hasUploading = images.some(i => i.status === "uploading");
+  const hasSendableImage = images.some(i => i.status === "done");
+  const canSend = !disabled && !hasUploading && (text.trim().length > 0 || hasSendableImage);
   const label = channelName ? `Message #${channelName}` : "Message";
 
   return (
@@ -265,7 +362,24 @@ export function Composer({
         </div>
       )}
 
-      <div className="rounded-xl border border-line-strong bg-surface focus-within:border-ink/40">
+      <div
+        className={cn(
+          "rounded-xl border border-line-strong bg-surface focus-within:border-ink/40",
+          dragOver && "border-agent ring-2 ring-agent/30",
+        )}
+        onDragOver={e => {
+          if (!onUploadImage || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={e => {
+          if (!onUploadImage) return;
+          e.preventDefault();
+          setDragOver(false);
+          addFiles(Array.from(e.dataTransfer.files));
+        }}
+      >
         {selection.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 border-b border-line px-2.5 py-1.5 text-[11.5px] text-ink-3">
             asking about
@@ -288,6 +402,12 @@ export function Composer({
             </button>
           </div>
         )}
+        {images.length > 0 && <PendingImages images={images} onRemove={removeImage} />}
+        {imageError && (
+          <p role="alert" className="px-2.5 pt-2 text-[12px] text-err">
+            {imageError}
+          </p>
+        )}
         <textarea
           ref={ref}
           rows={2}
@@ -299,6 +419,16 @@ export function Composer({
           onChange={e => onChange(e.target.value, e.target.selectionStart)}
           onSelect={e => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
+          onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
+            if (!onUploadImage) return;
+            const files = Array.from(e.clipboardData.items)
+              .filter(item => item.kind === "file" && item.type.startsWith("image/"))
+              .map(item => item.getAsFile())
+              .filter((f): f is File => f !== null);
+            if (files.length === 0) return;
+            e.preventDefault();
+            addFiles(files);
+          }}
           className="block w-full resize-none bg-transparent px-3 pt-2.5 text-[13.5px] outline-none placeholder:text-ink-3 disabled:cursor-not-allowed disabled:opacity-60"
         />
         <div className="flex items-center gap-2 px-2 pb-2">
@@ -314,13 +444,41 @@ export function Composer({
             </label>
           )}
           <span className="flex-1" />
+          {onUploadImage && (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                accept={ATTACHMENT_MEDIA_TYPES.join(",")}
+                multiple
+                aria-label="Image files"
+                className="hidden"
+                onChange={e => {
+                  addFiles(Array.from(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                aria-label="Attach image"
+                title="Attach image"
+                disabled={disabled}
+                onClick={() => fileInput.current?.click()}
+              >
+                <ImageIcon size={14} />
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             variant="primary"
             size="icon"
             className="h-7 w-7 rounded-lg"
             aria-label="Send"
-            disabled={!canSend || sending}
+            disabled={!canSend || sending || hasUploading}
             onClick={send}
           >
             {sending ? <Spinner size={12} label="Sending" /> : <ArrowUp size={14} />}
