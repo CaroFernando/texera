@@ -11,6 +11,7 @@ import {
   type WorkflowContent,
 } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
+import type { MotionKind } from "./suggestion-motion";
 
 /** Suggestion overlay (proposal not yet applied, or a live draft): what it adds, changes or removes. */
 export type PreviewKind = "added" | "modified" | "removed";
@@ -341,6 +342,8 @@ export interface PreviewEdgeData extends Record<string, unknown> {
   dimmed: boolean;
   /** Click → open the suggestion. */
   onOpen?: () => void;
+  /** Motion of this edge (see use-suggestion-motion.ts). */
+  motion?: MotionKind;
 }
 
 export type PreviewFlowEdge = Edge<PreviewEdgeData, "preview">;
@@ -349,7 +352,7 @@ export type PreviewFlowEdge = Edge<PreviewEdgeData, "preview">;
 export function toPreviewEdge(
   link: OperatorLink,
   item: SuggestionItem,
-  opts: { dimmed: boolean; onOpen?: () => void },
+  opts: { dimmed: boolean; onOpen?: () => void; motion?: MotionKind },
 ): PreviewFlowEdge {
   return {
     id: link.linkID,
@@ -366,6 +369,7 @@ export function toPreviewEdge(
       draft: item.draft,
       dimmed: opts.dimmed,
       onOpen: opts.onOpen,
+      motion: opts.motion,
     },
   };
 }

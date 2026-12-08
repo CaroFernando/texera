@@ -8,7 +8,17 @@ import {
   type Point,
 } from "@texera-v2/protocol";
 import * as Y from "yjs";
-import { Boxes, Eye, EyeOff, History, MessageSquarePlus, MousePointer2, Sparkles, WifiOff } from "lucide-react";
+import {
+  Boxes,
+  Crosshair,
+  Eye,
+  EyeOff,
+  History,
+  MessageSquarePlus,
+  MousePointer2,
+  Sparkles,
+  WifiOff,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
@@ -35,7 +45,7 @@ import type { CommentPin } from "@/features/canvas/flow-mapping";
 import { ChatPanel, type DraftComment } from "./ChatPanel";
 import { ProposalSlot } from "./ProposalSlot";
 import { RunSlot } from "./RunSlot";
-import { toCanvasSuggestions, useHideSuggestions } from "./suggestions";
+import { toCanvasSuggestions, useFollowAgent, useHideSuggestions } from "./suggestions";
 import { ResultsDock } from "./ResultsDock";
 import { RunToolbar } from "@/features/run-ui";
 import { VersionsPanel } from "@/features/versions";
@@ -132,6 +142,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
     [agentState.data, meName, user?.uid],
   );
   const [hideSuggestions, setHideSuggestions] = useHideSuggestions(user?.uid ?? 0, wid);
+  const [followAgent, setFollowAgent] = useFollowAgent(user?.uid ?? 0, wid);
   const [focusId, setFocusId] = useState<string | null>(null);
   // Focus ends by itself when its proposal is decided (or its draft ends).
   const focusSuggestionId = focusId && suggestions.some(s => s.id === focusId) ? focusId : null;
@@ -424,8 +435,11 @@ export function WorkflowEditor({ wid }: { wid: number }) {
               setThreadRootId(pin.latestRootId);
             }
           }}
-          suggestions={previewDoc ? undefined : suggestions}
-          hideSuggestions={hideSuggestions}
+          // undefined until the agent state loaded: proposals pending at page load are not animated as new.
+          suggestions={agentState.data ? suggestions : undefined}
+          // A version preview shows that version only.
+          hideSuggestions={hideSuggestions || !!previewDoc}
+          followAgent={followAgent}
           focusSuggestionId={focusSuggestionId}
           onExitFocus={() => setFocusId(null)}
           onOpenSuggestion={openSuggestion}
@@ -459,6 +473,8 @@ export function WorkflowEditor({ wid }: { wid: number }) {
           onToggleCatalog={() => setCatalogOpen(o => !o)}
           suggestionCount={suggestions.length}
           hideSuggestions={hideSuggestions}
+          followAgent={followAgent}
+          onToggleFollowAgent={() => setFollowAgent(!followAgent)}
           onToggleSuggestions={() => {
             setHideSuggestions(!hideSuggestions);
             setFocusId(null);
@@ -663,6 +679,8 @@ function CanvasToolbar({
   suggestionCount,
   hideSuggestions,
   onToggleSuggestions,
+  followAgent,
+  onToggleFollowAgent,
   bottom,
 }: {
   tool: "select" | "comment";
@@ -673,6 +691,9 @@ function CanvasToolbar({
   suggestionCount: number;
   hideSuggestions: boolean;
   onToggleSuggestions(): void;
+  /** Camera follows Texera's edits while it drafts. */
+  followAgent: boolean;
+  onToggleFollowAgent(): void;
   /** Distance from the bottom edge, so the results drawer never covers the tools. */
   bottom: number;
 }) {
@@ -710,6 +731,15 @@ function CanvasToolbar({
             {suggestionCount}
           </span>
         )}
+      </button>
+      <button
+        type="button"
+        className={btn(followAgent)}
+        onClick={onToggleFollowAgent}
+        aria-pressed={followAgent}
+        title={followAgent ? "Stop following Texera's edits" : "Move the view to what Texera is editing"}
+      >
+        <Crosshair size={14} /> Follow Texera
       </button>
       {tool === "comment" && (
         <span className="px-2 text-[11.5px] text-ink-3">Click an operator to comment · Esc to cancel</span>

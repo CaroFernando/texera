@@ -92,3 +92,206 @@
     animation: none;
   }
 }
+
+/* ---- Motion while the agent drafts (use-suggestion-motion.ts). Classes are only set when motion is allowed. ---- */
+
+/* Ghost operator first seen: pop in with a small overshoot. */
+.tx-ghost-enter {
+  animation: tx-ghost-enter 250ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes tx-ghost-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* One-off ring around the outline of a new ghost. */
+.tx-sparkle {
+  animation: tx-sparkle 600ms ease-out both;
+}
+
+@keyframes tx-sparkle {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+/* New added link: a solid trace draws itself source → target, then fades into the dashed link. */
+.tx-edge-draw {
+  stroke: var(--color-agent);
+  stroke-dasharray: 1 1;
+  opacity: 0;
+  animation: tx-edge-draw 500ms ease-out both;
+}
+
+@keyframes tx-edge-draw {
+  0% {
+    opacity: 1;
+    stroke-dashoffset: 1;
+  }
+  80% {
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+  100% {
+    opacity: 0;
+    stroke-dashoffset: 0;
+  }
+}
+
+/* New removed item: fades to its removed look with a short shake. */
+.tx-removed-shake {
+  animation: tx-removed-shake 300ms ease-out both;
+}
+
+@keyframes tx-removed-shake {
+  0% {
+    opacity: 0.4;
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  50% {
+    transform: translateX(3px);
+  }
+  75% {
+    transform: translateX(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* New inline diff: opens downwards. clip-path keeps Tailwind's translate-centering intact. */
+.tx-diff-enter {
+  animation: tx-diff-enter 220ms ease-out both;
+}
+
+@keyframes tx-diff-enter {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+/* New value in an inline diff: one ok-coloured flash. */
+.tx-value-flash {
+  animation: tx-value-flash 900ms ease-out;
+}
+
+@keyframes tx-value-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--color-ok) 35%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* Ghost became real: the dashed outline fades out while a solid accent glow pulses once. */
+.tx-materialize-dashed {
+  animation: tx-fade-out 200ms ease-out both;
+}
+
+.tx-materialize-glow {
+  animation: tx-materialize-glow 600ms ease-out both;
+}
+
+@keyframes tx-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes tx-materialize-glow {
+  0% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 transparent;
+  }
+  25% {
+    opacity: 1;
+    box-shadow: 0 0 16px 4px color-mix(in srgb, var(--color-agent) 45%, transparent);
+  }
+  100% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Ghost that vanished: shrinks and fades before it is removed. Non-interactive while leaving. */
+.tx-leave {
+  animation: tx-leave 220ms ease-in both;
+}
+
+.tx-edge-leave {
+  animation: tx-fade-out 220ms ease-in both;
+}
+
+.tx-leaving {
+  pointer-events: none;
+}
+
+@keyframes tx-leave {
+  to {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
+
+/* Agent badge: glides to its target; fades out after the last draft. */
+.tx-agent-badge {
+  transition:
+    transform 500ms ease-out,
+    opacity 1s ease;
+}
+
+.tx-agent-badge-fading {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-ghost-enter,
+  .tx-sparkle,
+  .tx-edge-draw,
+  .tx-removed-shake,
+  .tx-diff-enter,
+  .tx-value-flash,
+  .tx-materialize-dashed,
+  .tx-materialize-glow,
+  .tx-leave,
+  .tx-edge-leave {
+    animation: none;
+  }
+
+  .tx-edge-draw,
+  .tx-materialize-dashed,
+  .tx-sparkle,
+  .tx-materialize-glow {
+    display: none;
+  }
+
+  .tx-agent-badge {
+    transition: none;
+  }
+}

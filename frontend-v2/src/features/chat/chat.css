@@ -1,0 +1,21 @@
+/* Arrival of a new message row: a short slide-up and fade, once, when the row is first rendered. */
+@keyframes tx-chat-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tx-chat-arrive {
+  animation: tx-chat-arrive 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-chat-arrive {
+    animation: none;
+  }
+}

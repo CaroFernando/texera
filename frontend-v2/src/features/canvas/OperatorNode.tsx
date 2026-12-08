@@ -5,6 +5,7 @@ import type { Annotation } from "@texera-v2/protocol";
 import { cn } from "@/components/ui/cn";
 import type { OperatorFlowNode } from "./flow-mapping";
 import type { PreviewKind, SuggestionItem } from "./preview-mapping";
+import type { MotionKind } from "./suggestion-motion";
 import type { RunBadge, RunTone } from "./run-stats";
 
 /** Operator icon from /operator_images; falls back to a generic glyph when the PNG is missing. */
@@ -85,7 +86,8 @@ function PreviewTooltip({ preview }: { preview: SuggestionItem }) {
  * Inline diff under a modified operator, always visible: up to three `label: old → new` rows, then "+N more changes".
  * Click opens the suggestion.
  */
-function InlineDiff({ item, onOpen }: { item: SuggestionItem; onOpen?: () => void }) {
+function InlineDiff({ item, onOpen, motion }: { item: SuggestionItem; onOpen?: () => void; motion?: MotionKind }) {
+  const entering = motion === "enter";
   const shown = item.changes.slice(0, INLINE_ROWS);
   const more = item.changes.length - shown.length;
   return (
@@ -98,7 +100,10 @@ function InlineDiff({ item, onOpen }: { item: SuggestionItem; onOpen?: () => voi
       onPointerDown={e => e.stopPropagation()}
       disabled={!onOpen}
       aria-label={`Suggested change by ${item.agentName} (${item.tag})`}
-      className="nodrag nopan absolute top-[108px] left-1/2 z-10 flex w-[200px] -translate-x-1/2 cursor-pointer flex-col gap-1 rounded-md border border-lock bg-surface p-1.5 text-left shadow-sm disabled:cursor-default"
+      className={cn(
+        "nodrag nopan absolute top-[108px] left-1/2 z-10 flex w-[200px] -translate-x-1/2 cursor-pointer flex-col gap-1 rounded-md border border-lock bg-surface p-1.5 text-left shadow-sm disabled:cursor-default",
+        entering && "tx-diff-enter",
+      )}
     >
       <span className="flex items-center justify-between gap-1">
         <span className="rounded bg-lock-soft px-1 text-[10px] font-semibold text-lock">{item.tag}</span>
@@ -113,7 +118,7 @@ function InlineDiff({ item, onOpen }: { item: SuggestionItem; onOpen?: () => voi
                 {truncateValue(c.beforeShort)}
               </span>
               <span className="shrink-0 text-ink-3">→</span>
-              <span className="min-w-0 truncate text-ok" title={c.after}>
+              <span className={cn("min-w-0 truncate text-ok", entering && "tx-value-flash")} title={c.after}>
                 {truncateValue(c.afterShort)}
               </span>
             </span>
@@ -286,10 +291,17 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   // Run tone colors the border unless a suggestion already styles it.
   const runBorder = run && !previewKind ? RUN_BORDER[run.tone] : undefined;
   const openable = suggestion && data.onOpenSuggestion ? data.onOpenSuggestion : undefined;
+  const motion = data.motion;
 
   return (
     <div
-      className={cn("group relative h-[60px] w-[60px]", data.disabled && "opacity-50", ghost && "cursor-pointer")}
+      className={cn(
+        "group relative h-[60px] w-[60px]",
+        data.disabled && "opacity-50",
+        ghost && "cursor-pointer",
+        ghost && motion === "enter" && "tx-ghost-enter",
+        motion === "leave" && "tx-leave tx-leaving",
+      )}
       style={data.dimmed ? { opacity: 0.25 } : undefined}
       onClick={ghost && openable ? () => openable() : undefined}
     >
@@ -312,6 +324,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           runBorder ?? borderClass,
           selected ? "bg-agent-soft" : "bg-surface hover:bg-paper",
           ghost && draft && "tx-suggestion-draft",
+          previewKind === "removed" && motion === "enter" && "tx-removed-shake",
         )}
         style={{ boxShadow: outline }}
       >
@@ -319,6 +332,28 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           <OperatorIcon key={data.operatorType} operatorType={data.operatorType} size={35} />
         </span>
       </div>
+
+      {/* One-off sparkle ring when a ghost first appears. */}
+      {ghost && motion === "enter" ? (
+        <span
+          aria-hidden="true"
+          className="tx-sparkle pointer-events-none absolute inset-[-6px] rounded-[calc(var(--op-radius)+6px)] border-2 border-agent"
+        />
+      ) : null}
+
+      {/* Ghost became a real operator: the dashed outline hands over to a solid one with a glow that fades. */}
+      {motion === "materialize" ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="tx-materialize-dashed pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-dashed border-agent"
+          />
+          <span
+            aria-hidden="true"
+            className="tx-materialize-glow pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-agent"
+          />
+        </>
+      ) : null}
 
       {data.inputPorts.map((id, i) => (
         <Handle
@@ -401,7 +436,9 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
         </div>
       ) : null}
 
-      {!ghost && previewKind === "modified" && suggestion ? <InlineDiff item={suggestion} onOpen={openable} /> : null}
+      {!ghost && previewKind === "modified" && suggestion ? (
+        <InlineDiff item={suggestion} onOpen={openable} motion={motion} />
+      ) : null}
 
       {suggestion ? <PreviewTooltip preview={suggestion} /> : null}
 

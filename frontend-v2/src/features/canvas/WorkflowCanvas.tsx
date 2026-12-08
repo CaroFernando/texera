@@ -46,6 +46,9 @@ import {
   type SuggestionPlan,
 } from "./preview-mapping";
 import { runEdgeProps, toRunBadge, type RunStats } from "./run-stats";
+import { AgentBadge } from "./AgentBadge";
+import { useAgentTour, useSuggestionBaseline, useSuggestionMotion } from "./use-suggestion-motion";
+import { useFollowAgent } from "./use-follow-agent";
 import { deleteSelection, linkLockedBy } from "./graph-edits";
 import { useUndo } from "./use-undo";
 import { useWorkflowGraph } from "./use-workflow-graph";
@@ -104,6 +107,7 @@ export interface WorkflowCanvasProps {
   /**
    * Pending proposals and live drafts, drawn on top of the live graph (ghosts, inline diffs, removed items).
    * Never written to the doc. Each is applied to the live graph on its own.
+   * undefined means not loaded yet: nothing is drawn and the agent tour takes no baseline.
    */
   suggestions?: CanvasSuggestion[];
   /** Draw no suggestions (locks and annotations are still drawn). */
@@ -128,6 +132,11 @@ export interface WorkflowCanvasProps {
   runInFlight?: boolean;
   /** "Run up to here" from an operator's node toolbar. */
   onRunToOperator?: (operatorId: string) => void;
+  /**
+   * Camera follows the agent badge (the item the newest live draft last touched) when that item is outside the
+   * view. Paused for a few seconds after the user pans, zooms or drags. Off by default.
+   */
+  followAgent?: boolean;
 }
 
 interface DragMove {
@@ -156,7 +165,7 @@ function CanvasInner({
   onOpenPin,
   commentMode = false,
   onComment,
-  suggestions = NO_SUGGESTIONS,
+  suggestions,
   hideSuggestions = false,
   focusSuggestionId = null,
   onExitFocus,
@@ -168,15 +177,17 @@ function CanvasInner({
   runStats = null,
   runInFlight = false,
   onRunToOperator,
+  followAgent = false,
 }: WorkflowCanvasProps) {
   const graph = useWorkflowGraph(doc);
   const lockedIds = useMemo(() => new Set(Object.keys(locks)), [locks]);
   // useUndo skips undo/redo steps that would change a locked operator (they stay on the stack).
   const { undo, redo } = useUndo(doc, origin, lockedIds);
   const { screenToFlowPosition, fitView } = useReactFlow();
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const annotationsByOp = useMemo(() => annotationsByOperator(annotations), [annotations]);
   const plan = useMemo<SuggestionPlan | null>(
-    () => (hideSuggestions ? null : buildSuggestions(graphToContent(graph), suggestions)),
+    () => (hideSuggestions ? null : buildSuggestions(graphToContent(graph), suggestions ?? NO_SUGGESTIONS)),
     [graph, suggestions, hideSuggestions],
   );
 
@@ -217,6 +228,30 @@ function CanvasInner({
     onSelectionChangeRef.current = onSelectionChange;
   }, [selection, onSelectionChange]);
 
+  // Ids of the live doc: a ghost whose id appears here has materialized (see use-suggestion-motion.ts).
+  const liveOpIds = useMemo(() => new Set(graph.operators.map(o => o.operatorID)), [graph]);
+  const liveLinkIds = useMemo(() => new Set(graph.links.map(l => l.linkID)), [graph]);
+  // Suggestions pending when they first loaded: no motion, no tour (see useSuggestionBaseline).
+  const baselineIds = useSuggestionBaseline(suggestions);
+  const motion = useSuggestionMotion(plan, liveOpIds, liveLinkIds, baselineIds);
+
+  // Flow position of one operator: being dragged, a ghost, or live. Looked up per id, only for the badge's stop.
+  const positionOf = useCallback(
+    (id: string): Point | undefined =>
+      dragPositions[id] ??
+      plan?.ghostOperators.find(g => g.operator.operatorID === id)?.position ??
+      graph.positions[id],
+    [dragPositions, plan, graph],
+  );
+  // undefined = suggestions not loaded yet (or hidden): the tour takes no baseline and shows nothing.
+  const badge = useAgentTour(hideSuggestions ? undefined : suggestions, positionOf);
+  const showBadge = !hideSuggestions && badge.visible && badge.target !== null;
+  const { onUserMove } = useFollowAgent({
+    enabled: followAgent && showBadge,
+    target: showBadge ? badge.target : null,
+    containerRef: wrapperRef,
+  });
+
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   const highlightedSet = useMemo(() => new Set(highlighted ?? []), [highlighted]);
 
@@ -227,6 +262,7 @@ function CanvasInner({
         ...n,
         data: {
           ...n.data,
+          motion: motion.nodes[n.id],
           highlighted: highlightedSet.has(n.id),
           pin: pins?.[n.id],
           onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
@@ -246,7 +282,25 @@ function CanvasInner({
         draggable: !readOnly && !commentMode,
       };
     });
-    if (!plan || plan.ghostOperators.length === 0) return live;
+    // Leaving ghosts: vanished ghosts drawn non-interactive for a moment (see use-suggestion-motion.ts).
+    const leaving = motion.leavingGhosts.map(g => {
+      const [n] = toFlowNodes(
+        { operators: [g.operator], links: [], positions: { [g.operator.operatorID]: g.position } },
+        { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels },
+      );
+      return {
+        ...n,
+        measured: measured[n.id],
+        selected: false,
+        selectable: false,
+        draggable: false,
+        connectable: false,
+        deletable: false,
+        className: "tx-leaving",
+        data: { ...n.data, ghost: true, suggestion: g.item, dimmed: false, motion: "leave" as const },
+      };
+    });
+    if (!plan || plan.ghostOperators.length === 0) return [...live, ...leaving];
     // Ghosts: operators a suggestion adds. Display-only; a click opens the suggestion.
     const ghosts = toFlowNodes(
       {
@@ -269,13 +323,14 @@ function CanvasInner({
         data: {
           ...n.data,
           ghost: true,
+          motion: motion.nodes[n.id],
           suggestion: item,
           onOpenSuggestion: item && onOpenSuggestion ? () => onOpenSuggestion(item.suggestionId) : undefined,
           dimmed: focusing && !focusOpIds.has(n.id),
         },
       };
     });
-    return [...live, ...ghosts];
+    return [...live, ...ghosts, ...leaving];
   }, [
     graph,
     selectedSet,
@@ -293,6 +348,7 @@ function CanvasInner({
     onOpenAnnotationMessage,
     onResolveAnnotation,
     plan,
+    motion,
     focusing,
     focusOpIds,
     onOpenSuggestion,
@@ -311,16 +367,22 @@ function CanvasInner({
         ...runEdgeProps(runStats?.[e.source], runInFlight),
         style: focusing && !focusLinkIds.has(e.id) ? { opacity: FOCUS_DIM_OPACITY } : undefined,
       }));
-    if (!plan) return live;
+    // Leaving ghost links: drawn non-interactive until they fade out.
+    const leaving: Edge[] = motion.leavingLinks.map(({ link, item }) => ({
+      ...toPreviewEdge(link, item, { dimmed: false, motion: "leave" }),
+      className: "tx-leaving",
+    }));
+    if (!plan) return [...live, ...leaving];
     const edgeFor = (link: OperatorLink) =>
       toPreviewEdge(link, plan.links[link.linkID], {
         dimmed: focusing && !focusLinkIds.has(link.linkID),
         onOpen: onOpenSuggestion ? () => onOpenSuggestion(plan.links[link.linkID].suggestionId) : undefined,
+        motion: motion.edges[link.linkID],
       });
     const removed = graph.links.filter(l => plan.links[l.linkID]?.kind === "removed").map(edgeFor);
     const added = plan.ghostLinks.map(edgeFor);
-    return [...live, ...removed, ...added];
-  }, [graph, selectedEdges, plan, runStats, runInFlight, focusing, focusLinkIds, onOpenSuggestion]);
+    return [...live, ...removed, ...added, ...leaving];
+  }, [graph, selectedEdges, plan, motion, runStats, runInFlight, focusing, focusLinkIds, onOpenSuggestion]);
 
   const onNodesChange = useCallback<OnNodesChange<OperatorFlowNode>>((changes: NodeChangeset<OperatorFlowNode>) => {
     const list = changes.toArray();
@@ -504,6 +566,7 @@ function CanvasInner({
 
   return (
     <div
+      ref={wrapperRef}
       className="relative h-full w-full"
       onMouseMove={onWrapperMouseMove}
       onMouseLeave={onWrapperMouseLeave}
@@ -517,6 +580,8 @@ function CanvasInner({
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onMoveStart={onUserMove}
+        onMoveEnd={onUserMove}
         onNodeDrag={onNodeDrag}
         onNodeDragStop={onNodeDragStop}
         onConnect={onConnect}
@@ -535,6 +600,9 @@ function CanvasInner({
         <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--color-dot)" />
         <Controls />
         <ViewportPortal>
+          {showBadge && badge.target ? (
+            <AgentBadge x={badge.target.x} y={badge.target.y} fading={badge.fading} />
+          ) : null}
           {remoteCursors.map(c => (
             <div
               key={c.id}

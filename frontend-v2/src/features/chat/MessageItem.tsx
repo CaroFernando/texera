@@ -13,6 +13,7 @@ import { AgentText } from "./AgentText";
 import { agentErrorText } from "./agent-errors";
 import { OperatorChip, Parts, type OperatorHandlers } from "./Parts";
 import { SharedMessage } from "./SharedMessage";
+import "./chat.css";
 
 const QUICK_REACTIONS = ["👍", "💡", "👀"] as const;
 
@@ -45,6 +46,8 @@ export interface MessageItemProps extends OperatorHandlers {
   shared?: boolean;
   /** Highlighted after a "scroll to" (see useFocusFlash). */
   flashing?: boolean;
+  /** First appended after the list was shown: slides in once (see useArrivals). */
+  arriving?: boolean;
 }
 
 export function MessageItem({
@@ -68,6 +71,7 @@ export function MessageItem({
   shareTargetName = "general",
   shared = false,
   flashing = false,
+  arriving = false,
 }: MessageItemProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -132,6 +136,7 @@ export function MessageItem({
         compact ? "py-0.5" : "mt-2 py-1.5",
         pending && "opacity-60",
         flashing && FOCUS_FLASH_CLASS,
+        arriving && "tx-chat-arrive",
       )}
     >
       {compact ? (
@@ -207,6 +212,7 @@ export function MessageItem({
               caret={
                 agentMeta.status === "thinking" || agentMeta.status === "working" || agentMeta.status === "streaming"
               }
+              reveal={agentMeta.status === "streaming"}
               {...handlers}
             />
             {agentMeta.status === "failed" && !hasText && (

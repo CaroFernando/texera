@@ -65,7 +65,17 @@ export const hideSuggestionsKey = (uid: number, wid: number) => `tx2.hideSuggest
 
 /** "Hide suggestions" toggle, persisted per user per workflow in localStorage. */
 export function useHideSuggestions(uid: number, wid: number): [boolean, (hide: boolean) => void] {
-  const key = hideSuggestionsKey(uid, wid);
+  return usePersistedFlag(hideSuggestionsKey(uid, wid));
+}
+
+export const followAgentKey = (uid: number, wid: number) => `tx2.followAgent.${uid}.${wid}`;
+
+/** "Follow Texera" toggle (camera follows the agent's edits), off by default, persisted per user per workflow. */
+export function useFollowAgent(uid: number, wid: number): [boolean, (on: boolean) => void] {
+  return usePersistedFlag(followAgentKey(uid, wid));
+}
+
+function usePersistedFlag(key: string): [boolean, (on: boolean) => void] {
   const read = () => {
     try {
       return localStorage.getItem(key) === "1";
@@ -73,12 +83,11 @@ export function useHideSuggestions(uid: number, wid: number): [boolean, (hide: b
       return false;
     }
   };
-  const [state, setState] = useState<{ key: string; hide: boolean }>(() => ({ key, hide: read() }));
-  // A different user/workflow re-reads its own preference.
-  const hide = state.key === key ? state.hide : read();
+  const [state, setState] = useState<{ key: string; on: boolean }>(() => ({ key, on: read() }));
+  const on = state.key === key ? state.on : read();
   const set = useCallback(
     (next: boolean) => {
-      setState({ key, hide: next });
+      setState({ key, on: next });
       try {
         if (next) localStorage.setItem(key, "1");
         else localStorage.removeItem(key);
@@ -88,5 +97,5 @@ export function useHideSuggestions(uid: number, wid: number): [boolean, (hide: b
     },
     [key],
   );
-  return [hide, set];
+  return [on, set];
 }

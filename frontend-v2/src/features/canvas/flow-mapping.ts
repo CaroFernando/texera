@@ -2,6 +2,7 @@ import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { Annotation, OperatorLink, PortDescription } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
 import type { SuggestionItem } from "./preview-mapping";
+import type { MotionKind } from "./suggestion-motion";
 import type { RunBadge } from "./run-stats";
 
 export const OPERATOR_NODE_TYPE = "operator";
@@ -32,6 +33,8 @@ export interface OperatorNodeData extends Record<string, unknown> {
   onOpenSuggestion?: () => void;
   /** Focus mode: this operator is outside the focused suggestion. */
   dimmed?: boolean;
+  /** Suggestion motion: entering, leaving (a ghost that vanished) or materializing (ghost became real). */
+  motion?: MotionKind;
   /** Lock held by an agent proposal or turn; the operator cannot be deleted or re-linked. */
   lock?: LockBadge;
   /** Draft and active annotations on this operator. */

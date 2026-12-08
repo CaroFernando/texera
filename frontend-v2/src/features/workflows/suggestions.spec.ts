@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_AUTONOMY, type AgentDraft, type Proposal, type WorkflowAgentState } from "@texera-v2/protocol";
-import { hideSuggestionsKey, originLabel, toCanvasSuggestions } from "./suggestions";
+import { renderHook, act } from "@testing-library/react";
+import {
+  followAgentKey,
+  hideSuggestionsKey,
+  originLabel,
+  toCanvasSuggestions,
+  useFollowAgent,
+  useHideSuggestions,
+} from "./suggestions";
 
 const proposal = (over: Partial<Proposal>): Proposal => ({
   id: "p1",
@@ -103,5 +111,33 @@ describe("toCanvasSuggestions", () => {
 
   it("keys the hide preference per user and workflow", () => {
     expect(hideSuggestionsKey(3, 33)).toBe("tx2.hideSuggestions.3.33");
+  });
+});
+
+describe("persisted toggles", () => {
+  it("Follow Texera is off by default and persists per user and workflow", () => {
+    localStorage.clear();
+    expect(followAgentKey(1, 33)).toBe("tx2.followAgent.1.33");
+    const { result, rerender } = renderHook(({ uid, wid }) => useFollowAgent(uid, wid), {
+      initialProps: { uid: 1, wid: 33 },
+    });
+    expect(result.current[0]).toBe(false);
+    act(() => result.current[1](true));
+    expect(result.current[0]).toBe(true);
+    expect(localStorage.getItem("tx2.followAgent.1.33")).toBe("1");
+    rerender({ uid: 1, wid: 34 });
+    expect(result.current[0]).toBe(false);
+    rerender({ uid: 1, wid: 33 });
+    expect(result.current[0]).toBe(true);
+    act(() => result.current[1](false));
+    expect(localStorage.getItem("tx2.followAgent.1.33")).toBeNull();
+  });
+
+  it("hide suggestions keeps its own key", () => {
+    localStorage.clear();
+    const { result } = renderHook(() => useHideSuggestions(2, 33));
+    act(() => result.current[1](true));
+    expect(localStorage.getItem("tx2.hideSuggestions.2.33")).toBe("1");
+    expect(localStorage.getItem("tx2.followAgent.2.33")).toBeNull();
   });
 });

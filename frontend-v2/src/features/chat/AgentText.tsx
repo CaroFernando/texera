@@ -1,5 +1,7 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Part } from "@texera-v2/protocol";
+import { usePrefersReducedMotion } from "./reduced-motion";
+import { nextRevealCount, revealParts, revealUnits } from "./reveal";
 import { Parts, type OperatorHandlers } from "./Parts";
 import { parseBlocks, safeHref, type Block } from "./markdown-model";
 
@@ -121,12 +123,31 @@ export interface AgentTextProps extends OperatorHandlers {
   parts: Part[];
   /** Blinking caret at the end while the agent is still writing. */
   caret?: boolean;
+  /**
+   * Reveal the text progressively while the reply streams. Finished text (reveal off) renders in full at once,
+   * and so does everything under reduced motion.
+   */
+  reveal?: boolean;
 }
 
-export function AgentText({ parts, caret = false, ...handlers }: AgentTextProps) {
+export function AgentText({ parts, caret = false, reveal = false, ...handlers }: AgentTextProps) {
+  const reduced = usePrefersReducedMotion();
+  const animate = reveal && !reduced;
+  const total = revealUnits(parts);
+  // Text already there at mount shows at once; only text that streams in afterwards is revealed.
+  const [shown, setShown] = useState(total);
+
+  // Catch up toward the target text one frame at a time; the target grows as deltas arrive.
+  useEffect(() => {
+    if (!animate || shown >= total) return;
+    const frame = requestAnimationFrame(() => setShown(s => nextRevealCount(s, total)));
+    return () => cancelAnimationFrame(frame);
+  }, [animate, shown, total]);
+
+  const visible = animate ? revealParts(parts, shown) : parts;
   let text = "";
   const inline: Part[] = [];
-  for (const p of parts) {
+  for (const p of visible) {
     if (p.type === "text") text += p.text;
     else {
       text += `${OPEN}${inline.length}${CLOSE}`;

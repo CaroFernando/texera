@@ -1,14 +1,16 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, type ReactNode, type UIEvent } from "react";
+import { Fragment, useMemo, useRef, type ReactNode } from "react";
 import type { Message, Part } from "@texera-v2/protocol";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useFocusFlash } from "./focus-message";
 import { groupMessages } from "./format";
 import { MessageItem } from "./MessageItem";
+import { NewMessagesPill } from "./NewMessagesPill";
 import type { OperatorHandlers } from "./Parts";
-
-/** Pixels from the bottom within which the list still counts as "at the bottom". */
-const NEAR_BOTTOM_PX = 64;
+import { useArrivals } from "./use-arrivals";
+import { useUnseenMessages } from "./use-unseen";
+import { useStickToBottom } from "./use-stick-to-bottom";
+import { usePrefersReducedMotion } from "./reduced-motion";
 
 export interface MessageListProps extends OperatorHandlers {
   messages: Message[];
@@ -48,7 +50,10 @@ export function DaySeparator({ label }: { label: string }) {
   );
 }
 
-/** Scrolling message list with day separators, compact grouping and "load older". Scrolls to the bottom on new messages only when the user is already there. */
+/**
+ * Scrolling message list with day separators, compact grouping and "load older". It stays pinned to the bottom while
+ * content grows, until the reader scrolls up; a pill offers to jump back down (see useStickToBottom).
+ */
 export function MessageList({
   messages,
   meUid,
@@ -74,75 +79,72 @@ export function MessageList({
   emptyState,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const flashId = useFocusFlash(scrollRef, focusMessageId, onFocusDone, messages);
-  const nearBottom = useRef(true);
-  const lastMessageId = messages[messages.length - 1]?.id;
-  const lastSeenId = useRef<string | undefined>(undefined);
+  const { following, jumpToBottom } = useStickToBottom(scrollRef, contentRef, {
+    disengageKey: focusMessageId,
+    firstKey: messages[0]?.id,
+  });
+  const unseen = useUnseenMessages(messages, following);
+  const isArrival = useArrivals(messages);
+  const reduced = usePrefersReducedMotion();
   const items = useMemo(() => groupMessages(messages), [messages]);
 
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || lastMessageId === lastSeenId.current) return;
-    const isFirstRender = lastSeenId.current === undefined;
-    if (isFirstRender || nearBottom.current) el.scrollTop = el.scrollHeight;
-    lastSeenId.current = lastMessageId;
-  }, [lastMessageId]);
-
-  const onScroll = (e: UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
-  };
-
   return (
-    <div
-      ref={scrollRef}
-      onScroll={onScroll}
-      aria-label="Messages"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2"
-    >
-      {hasOlder && (
-        <div className="flex justify-center pb-2">
-          <Button variant="ghost" size="sm" onClick={() => onLoadOlder?.()} disabled={loadingOlder}>
-            {loadingOlder ? (
-              <>
-                <Spinner size={12} label="Loading older messages" />
-                Loading…
-              </>
-            ) : (
-              "Load older messages"
-            )}
-          </Button>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollRef}
+        aria-label="Messages"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2 [overflow-anchor:none]"
+      >
+        {hasOlder && (
+          <div className="flex justify-center pb-2">
+            <Button variant="ghost" size="sm" onClick={() => onLoadOlder?.()} disabled={loadingOlder}>
+              {loadingOlder ? (
+                <>
+                  <Spinner size={12} label="Loading older messages" />
+                  Loading…
+                </>
+              ) : (
+                "Load older messages"
+              )}
+            </Button>
+          </div>
+        )}
+        <div ref={contentRef} className="flex flex-col">
+          {messages.length === 0 &&
+            (emptyState ?? (
+              <p className="px-4 py-10 text-center text-[13px] text-ink-3">No messages yet. Say hello to the team.</p>
+            ))}
+          {items.map(({ message, compact, dayBreak }) => (
+            <Fragment key={message.id}>
+              {dayBreak && <DaySeparator label={dayBreak} />}
+              <MessageItem
+                message={message}
+                compact={compact}
+                meUid={meUid}
+                operatorName={operatorName}
+                onHoverOperators={onHoverOperators}
+                onSelectOperator={onSelectOperator}
+                onReact={emoji => onReact(message.id, emoji)}
+                onOpenThread={onOpenThread ? () => onOpenThread(message.id) : undefined}
+                onEdit={onEdit ? parts => onEdit(message.id, parts) : undefined}
+                onDelete={onDelete ? () => onDelete(message.id) : undefined}
+                onStopAgent={onStopAgent}
+                renderProposal={renderProposal}
+                renderRun={renderRun}
+                renderFollowUp={renderFollowUp}
+                onShare={onShare}
+                shareTargetName={shareTargetName}
+                shared={sharedIds?.has(message.id)}
+                flashing={flashId === message.id}
+                arriving={!reduced && isArrival(message.id)}
+              />
+            </Fragment>
+          ))}
         </div>
-      )}
-      {messages.length === 0 &&
-        (emptyState ?? (
-          <p className="px-4 py-10 text-center text-[13px] text-ink-3">No messages yet. Say hello to the team.</p>
-        ))}
-      {items.map(({ message, compact, dayBreak }) => (
-        <Fragment key={message.id}>
-          {dayBreak && <DaySeparator label={dayBreak} />}
-          <MessageItem
-            message={message}
-            compact={compact}
-            meUid={meUid}
-            operatorName={operatorName}
-            onHoverOperators={onHoverOperators}
-            onSelectOperator={onSelectOperator}
-            onReact={emoji => onReact(message.id, emoji)}
-            onOpenThread={onOpenThread ? () => onOpenThread(message.id) : undefined}
-            onEdit={onEdit ? parts => onEdit(message.id, parts) : undefined}
-            onDelete={onDelete ? () => onDelete(message.id) : undefined}
-            onStopAgent={onStopAgent}
-            renderProposal={renderProposal}
-            renderRun={renderRun}
-            renderFollowUp={renderFollowUp}
-            onShare={onShare}
-            shareTargetName={shareTargetName}
-            shared={sharedIds?.has(message.id)}
-            flashing={flashId === message.id}
-          />
-        </Fragment>
-      ))}
+      </div>
+      <NewMessagesPill visible={!following} count={unseen.count} replying={unseen.replying} onJump={jumpToBottom} />
     </div>
   );
 }

@@ -3,7 +3,8 @@ import type { PreviewFlowEdge } from "./preview-mapping";
 
 /**
  * Dashed link of a suggestion: accent for added links (animated for live drafts), red for removed ones.
- * Click opens the suggestion.
+ * Click opens the suggestion. Motion: a new added link draws itself; a new removed link shakes; a leaving ghost
+ * link fades out (non-interactive).
  */
 export function PreviewEdge({
   sourceX,
@@ -18,9 +19,17 @@ export function PreviewEdge({
   const removed = data?.kind === "removed";
   const draft = data?.draft === true;
   const clickable = Boolean(data?.onOpen);
+  const motion = data?.motion;
+  const groupClass = [
+    "tx-preview-edge",
+    motion === "leave" && "tx-edge-leave",
+    motion === "enter" && removed && "tx-removed-shake",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <g
-      className="tx-preview-edge"
+      className={groupClass}
       style={{ opacity: data?.dimmed ? 0.25 : undefined, cursor: clickable ? "pointer" : undefined }}
       onClick={clickable ? () => data?.onOpen?.() : undefined}
     >
@@ -33,6 +42,10 @@ export function PreviewEdge({
         strokeDasharray="6 4"
         className={removed ? "tx-preview-edge-removed" : draft ? "tx-preview-edge-draft" : "tx-preview-edge-added"}
       />
+      {motion === "enter" && !removed ? (
+        // One-off solid trace that draws itself source → target, then fades into the dashed link underneath.
+        <path d={path} pathLength={1} fill="none" strokeWidth={2} className="tx-edge-draw" aria-hidden="true" />
+      ) : null}
       <title>{data?.rationale ?? ""}</title>
     </g>
   );
