@@ -23,6 +23,7 @@ import {
   boolean,
   check,
   customType,
+  primaryKey,
   index,
   integer,
   jsonb,
@@ -101,4 +102,82 @@ export const changeEvent = v2Schema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   table => [index("change_event_wid_id_idx").on(table.wid, table.id)],
+);
+
+/* ------------------------------------------------------------------ chat (M3) ------------------------------------------------------------------ */
+
+export const chat = v2Schema.table("chat", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  title: text("title").notNull(),
+  createdBy: integer("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+});
+
+/** N:N chat ↔ workflow (spec 03); v0 keeps exactly one row per chat. */
+export const chatWorkflow = v2Schema.table(
+  "chat_workflow",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    wid: integer("wid").notNull(),
+    isPrimary: boolean("is_primary").notNull().default(true),
+  },
+  table => [primaryKey({ columns: [table.chatId, table.wid] }), index("chat_workflow_wid_idx").on(table.wid)],
+);
+
+export const message = v2Schema.table(
+  "message",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    clientMessageId: uuid("client_message_id"),
+    authorKind: text("author_kind").notNull(), // "user" | "agent" | "system"
+    authorUid: integer("author_uid"),
+    authorName: text("author_name"),
+    authorHandle: text("author_handle"),
+    parts: jsonb("parts").notNull(),
+    threadRootId: uuid("thread_root_id"),
+    anchorOperatorId: text("anchor_operator_id"),
+    anchorLabel: text("anchor_label"),
+    alsoToChannel: boolean("also_to_channel").notNull().default(false),
+    context: jsonb("context"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  table => [
+    index("message_chat_created_idx").on(table.chatId, table.createdAt),
+    index("message_thread_root_idx").on(table.threadRootId),
+    unique("message_chat_client_id_key").on(table.chatId, table.clientMessageId),
+  ],
+);
+
+export const messageReaction = v2Schema.table(
+  "message_reaction",
+  {
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => message.id, { onDelete: "cascade" }),
+    uid: integer("uid").notNull(),
+    emoji: text("emoji").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [primaryKey({ columns: [table.messageId, table.uid, table.emoji] })],
+);
+
+/** Per-user read state for unread counts. */
+export const chatMember = v2Schema.table(
+  "chat_member",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    uid: integer("uid").notNull(),
+    lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [primaryKey({ columns: [table.chatId, table.uid] })],
 );

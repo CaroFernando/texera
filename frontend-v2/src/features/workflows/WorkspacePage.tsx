@@ -72,7 +72,7 @@ export function WorkspacePage() {
       user={shellUser}
       onLogout={onLogout}
     >
-      <WorkflowEditor wid={wid} />
+      <WorkflowEditor key={wid} wid={wid} />
     </AppShell>
   );
 }

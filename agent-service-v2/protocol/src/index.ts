@@ -5,3 +5,4 @@ export * from "./metadata";
 export * from "./collab";
 export * from "./yjs";
 export * from "./operator-factory";
+export * from "./chat";

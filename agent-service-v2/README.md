@@ -25,6 +25,7 @@ room's Yjs doc uses the Angular app's exact encoding and is persisted through Te
 recorded per author in `texera_v2.change_event` (`GET /api/v2/workflows/:wid/changes`).
 
 Known demo limitations:
+
 - Authorization is checked when a socket connects, not again while it stays open (token expiry,
   revoked shares).
 - Saves use the token of the last writer in the room.

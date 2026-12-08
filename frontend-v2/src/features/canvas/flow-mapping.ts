@@ -17,6 +17,17 @@ export interface OperatorNodeData extends Record<string, unknown> {
   outputPorts: string[];
   disabled: boolean;
   remoteSelections: RemoteSelection[];
+  /** Hovered from the chat (operator chip). */
+  highlighted?: boolean;
+  /** Comment threads on this operator (Figma-style pin). */
+  pin?: CommentPin;
+  onOpenPin?: () => void;
+}
+
+export interface CommentPin {
+  count: number;
+  name: string;
+  color: string;
 }
 
 export type OperatorFlowNode = Node<OperatorNodeData, typeof OPERATOR_NODE_TYPE>;

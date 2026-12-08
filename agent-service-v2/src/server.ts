@@ -21,6 +21,12 @@ import type { Server as HttpServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
+import { createAccessChecker } from "./chat/access";
+import { createDrizzleChatRepo } from "./chat/repo";
+import { createChatService } from "./chat/service";
+import { createUserLookup, listMembers } from "./chat/members";
+import { createEventHub } from "./events/hub";
+import { startEvents } from "./events/socket";
 import { startCollab } from "./collab/attach";
 import { createDrizzleDocStore } from "./collab/doc-store";
 import { createCollabServer } from "./collab/server";
@@ -56,25 +62,44 @@ async function main() {
     logger,
   });
 
+  const chatHub = createEventHub();
+  const chatService = createChatService({
+    repo: createDrizzleChatRepo(db),
+    access: createAccessChecker(texera),
+    hub: chatHub,
+  });
+  const lookupUsers = createUserLookup(sql);
+
   const app = createApp({
     checkDb: () => checkDb(sql),
     jwtSecret: env.AUTH_JWT_SECRET,
     version: VERSION,
     texera,
     ledgerStore,
+    chat: {
+      jwtSecret: env.AUTH_JWT_SECRET,
+      service: chatService,
+      listMembers: (wid, token) => listMembers(texera, wid, token, lookupUsers),
+    },
   });
 
   const server = serve({ fetch: app.fetch, port: env.PORT }, info => {
     logger.info({ url: `http://localhost:${info.port}/api/v2/health` }, "agent-service-v2 listening");
   });
   const collabAttachment = startCollab(server as HttpServer, collab.hocuspocus);
+  const eventsAttachment = startEvents(server as HttpServer, {
+    hub: chatHub,
+    jwtSecret: env.AUTH_JWT_SECRET,
+    authorizeTopic: (user, token, topic) => chatService.authorizeTopic(user, token, topic),
+    logger,
+  });
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, "shutting down");
-    void collabAttachment.close().then(() => {
+    void Promise.all([collabAttachment.close(), eventsAttachment.close()]).then(() => {
       server.close(() => {
         void sql.end({ timeout: 5 }).finally(() => process.exit(0));
       });

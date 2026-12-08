@@ -28,6 +28,16 @@ export const queryKeys = {
   health: ["v2", "health"] as const,
   me: ["v2", "me"] as const,
   operatorMetadata: ["operatorMetadata"] as const,
+  // Chat data. The bare prefixes (channels, comments, threads, chatLists) let realtime updates patch every cached variant.
+  chatLists: ["v2", "chats"] as const,
+  chats: (wid: number) => ["v2", "chats", wid] as const,
+  channels: ["v2", "channel"] as const,
+  channel: (chatId: string) => ["v2", "channel", chatId] as const,
+  threads: ["v2", "thread"] as const,
+  thread: (rootId: string) => ["v2", "thread", rootId] as const,
+  commentLists: ["v2", "comments"] as const,
+  comments: (chatId: string) => ["v2", "comments", chatId] as const,
+  members: (wid: number) => ["v2", "members", wid] as const,
 };
 
 function isClientError(error: unknown): boolean {

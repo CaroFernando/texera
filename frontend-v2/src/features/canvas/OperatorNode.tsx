@@ -30,7 +30,13 @@ function portTop(index: number, count: number): CSSProperties {
 export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   const remote = data.remoteSelections;
   const remoteColor = remote[0]?.color;
-  const outline = selected ? "0 0 0 2px var(--color-agent)" : remoteColor ? `0 0 0 3px ${remoteColor}` : undefined;
+  const outline = selected
+    ? "0 0 0 2px var(--color-agent)"
+    : data.highlighted
+      ? "0 0 0 3px color-mix(in srgb, var(--color-agent) 45%, transparent)"
+      : remoteColor
+        ? `0 0 0 3px ${remoteColor}`
+        : undefined;
 
   return (
     <div className={cn("relative h-[60px] w-[60px]", data.disabled && "opacity-50")}>
@@ -75,6 +81,27 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           style={portTop(i, data.outputPorts.length)}
         />
       ))}
+
+      {data.pin && data.pin.count > 0 && (
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            data.onOpenPin?.();
+          }}
+          title={`${data.pin.count} comment${data.pin.count === 1 ? "" : "s"}`}
+          aria-label={`Open comments on ${data.displayName}`}
+          className="nodrag absolute -top-8 -right-7 flex cursor-pointer items-center gap-1 rounded-full rounded-bl-none border-2 border-surface bg-agent py-0.5 pr-2 pl-0.5 text-on-accent shadow-md transition hover:scale-110"
+        >
+          <span
+            className="grid size-[18px] place-items-center rounded-full text-[9px] font-semibold text-white"
+            style={{ background: data.pin.color }}
+          >
+            {data.pin.name.slice(0, 1).toUpperCase()}
+          </span>
+          <span className="text-[11px] font-semibold">{data.pin.count}</span>
+        </button>
+      )}
 
       <div className="pointer-events-none absolute top-[66px] left-1/2 flex -translate-x-1/2 flex-col items-center">
         <div className="max-w-[140px] truncate text-[13px] whitespace-nowrap text-ink">{data.displayName}</div>

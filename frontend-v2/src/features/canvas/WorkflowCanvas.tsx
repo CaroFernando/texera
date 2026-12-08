@@ -28,7 +28,14 @@ import type * as Y from "yjs";
 import { MousePointer2 } from "lucide-react";
 import { addLink, moveElement, newLink, type Point } from "@texera-v2/protocol";
 import { OperatorNode } from "./OperatorNode";
-import { canConnect, toFlowEdges, toFlowNodes, type OperatorFlowNode, type RemoteSelection } from "./flow-mapping";
+import {
+  canConnect,
+  toFlowEdges,
+  toFlowNodes,
+  type CommentPin,
+  type OperatorFlowNode,
+  type RemoteSelection,
+} from "./flow-mapping";
 import { deleteSelection } from "./graph-edits";
 import { useUndo } from "./use-undo";
 import { useWorkflowGraph } from "./use-workflow-graph";
@@ -71,6 +78,14 @@ export interface WorkflowCanvasProps {
   onCursorMove?: (p: Point | null) => void;
   /** Called when an operator type is dropped on the canvas, with its flow position. */
   onDropOperator?: (operatorType: string, position: Point) => void;
+  /** Operators to highlight (e.g. hovered operator chips in the chat). */
+  highlighted?: string[];
+  /** Comment pins per operator id. */
+  pins?: Record<string, CommentPin>;
+  onOpenPin?: (operatorId: string) => void;
+  /** Figma-style comment tool: clicks on an operator report it instead of selecting. */
+  commentMode?: boolean;
+  onComment?: (operatorId: string | null) => void;
 }
 
 interface DragMove {
@@ -94,6 +109,11 @@ function CanvasInner({
   remoteCursors = NO_CURSORS,
   onCursorMove,
   onDropOperator,
+  highlighted,
+  pins,
+  onOpenPin,
+  commentMode = false,
+  onComment,
 }: WorkflowCanvasProps) {
   const graph = useWorkflowGraph(doc);
   const { undo, redo } = useUndo(doc, origin);
@@ -113,16 +133,35 @@ function CanvasInner({
   }, [selection, onSelectionChange]);
 
   const selectedSet = useMemo(() => new Set(selection), [selection]);
+  const highlightedSet = useMemo(() => new Set(highlighted ?? []), [highlighted]);
 
   const nodes = useMemo<OperatorFlowNode[]>(
     () =>
       toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => ({
         ...n,
+        data: {
+          ...n.data,
+          highlighted: highlightedSet.has(n.id),
+          pin: pins?.[n.id],
+          onOpenPin: onOpenPin ? () => onOpenPin(n.id) : undefined,
+        },
         position: dragPositions[n.id] ?? n.position,
         measured: measured[n.id],
-        draggable: !readOnly,
+        draggable: !readOnly && !commentMode,
       })),
-    [graph, selectedSet, remoteSelections, typeLabels, dragPositions, measured, readOnly],
+    [
+      graph,
+      selectedSet,
+      remoteSelections,
+      typeLabels,
+      dragPositions,
+      measured,
+      readOnly,
+      highlightedSet,
+      pins,
+      onOpenPin,
+      commentMode,
+    ],
   );
 
   const edges = useMemo<Edge[]>(
@@ -325,7 +364,9 @@ function CanvasInner({
         onConnect={onConnect}
         isValidConnection={isValidConnection}
         deleteKeyCode={null}
-        nodesDraggable={!readOnly}
+        nodesDraggable={!readOnly && !commentMode}
+        onNodeClick={commentMode ? (_e, node) => onComment?.(node.id) : undefined}
+        onPaneClick={commentMode ? () => onComment?.(null) : undefined}
         nodesConnectable={!readOnly}
         elementsSelectable
         fitView

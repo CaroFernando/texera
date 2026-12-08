@@ -1,0 +1,187 @@
+import { useState, type FormEvent, type KeyboardEvent } from "react";
+import type { Chat, Member } from "@texera-v2/protocol";
+import { ChevronDown, Hash, Users } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { validateChannelTitle } from "./channel-title";
+
+const ACCESS_LABEL: Record<Member["access"], string> = {
+  OWNER: "Owner",
+  WRITE: "Can edit",
+  READ: "Can view",
+};
+
+export interface ChannelHeaderProps {
+  chats: Chat[];
+  currentChatId: string;
+  onSelectChat: (chatId: string) => void;
+  onCreateChat: (title: string) => void;
+  memberCount: number;
+  members: Member[];
+  onlineUids?: number[];
+}
+
+type Panel = "channels" | "members" | null;
+
+/** Channel bar: channel switcher (with unread badges and "+ New channel") and the member list popover. */
+export function ChannelHeader({
+  chats,
+  currentChatId,
+  onSelectChat,
+  onCreateChat,
+  memberCount,
+  members,
+  onlineUids = [],
+}: ChannelHeaderProps) {
+  const [panel, setPanel] = useState<Panel>(null);
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const current = chats.find(c => c.id === currentChatId);
+  const toggle = (p: Exclude<Panel, null>) => setPanel(open => (open === p ? null : p));
+  const closeAll = () => {
+    setPanel(null);
+    setCreating(false);
+    setDraft("");
+    setError(null);
+  };
+
+  const submitNew = (e: FormEvent) => {
+    e.preventDefault();
+    const problem = validateChannelTitle(draft);
+    setError(problem);
+    if (problem) return;
+    onCreateChat(draft.trim());
+    closeAll();
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") closeAll();
+  };
+
+  return (
+    <div onKeyDown={onKeyDown} className="flex items-center gap-3 border-b border-line bg-surface px-4 py-2.5">
+      <div className="relative">
+        <button
+          type="button"
+          aria-haspopup="true"
+          aria-expanded={panel === "channels"}
+          onClick={() => toggle("channels")}
+          className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[14px] font-semibold text-ink hover:bg-ink/[0.06]"
+        >
+          <Hash size={14} />
+          {current?.title ?? "channel"}
+          <ChevronDown size={14} className="text-ink-3" />
+        </button>
+
+        {panel === "channels" && (
+          <div className="absolute top-full left-0 z-30 mt-1 w-64 rounded-lg border border-line bg-surface py-1 shadow-lg">
+            {chats.map(c => (
+              <button
+                key={c.id}
+                type="button"
+                aria-current={c.id === currentChatId ? "true" : undefined}
+                onClick={() => {
+                  onSelectChat(c.id);
+                  closeAll();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-paper"
+              >
+                <Hash size={12} className="text-ink-3" />
+                <span className="truncate">{c.title}</span>
+                {c.unreadCount > 0 && (
+                  <span
+                    aria-label={`${c.unreadCount} unread`}
+                    className="ml-auto rounded-full bg-agent px-1.5 text-[10.5px] font-semibold text-on-accent"
+                  >
+                    {c.unreadCount}
+                  </span>
+                )}
+              </button>
+            ))}
+            <div className="mt-1 border-t border-line pt-1">
+              {creating ? (
+                <form onSubmit={submitNew} className="flex flex-col gap-1.5 px-2.5 py-1.5">
+                  <Input
+                    aria-label="Channel name"
+                    placeholder="channel-name"
+                    autoFocus
+                    value={draft}
+                    aria-invalid={error !== null}
+                    onChange={e => {
+                      setDraft(e.target.value);
+                      setError(null);
+                    }}
+                  />
+                  {error && (
+                    <p role="alert" className="text-[11.5px] text-err">
+                      {error}
+                    </p>
+                  )}
+                  <div className="flex gap-1.5">
+                    <Button type="submit" size="sm" variant="primary">
+                      Create
+                    </Button>
+                    <Button size="sm" onClick={closeAll}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCreating(true)}
+                  className="w-full cursor-pointer px-3 py-1.5 text-left text-[13px] text-ink-2 hover:bg-paper hover:text-ink"
+                >
+                  + New channel
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="relative ml-auto">
+        <button
+          type="button"
+          aria-expanded={panel === "members"}
+          onClick={() => toggle("members")}
+          className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 hover:bg-ink/[0.06] hover:text-ink"
+        >
+          <Users size={13} />
+          {`${memberCount} members`}
+        </button>
+
+        {panel === "members" && (
+          <div className="absolute top-full right-0 z-30 mt-1 w-72 rounded-lg border border-line bg-surface py-1 shadow-lg">
+            <ul aria-label="Members">
+              {members.map(m => {
+                const online = onlineUids.includes(m.uid);
+                return (
+                  <li key={m.uid} className="flex items-center gap-2.5 px-3 py-1.5">
+                    <span className="relative shrink-0">
+                      <Avatar name={m.name} size={24} />
+                      {online && (
+                        <span
+                          role="img"
+                          aria-label="online"
+                          className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface bg-ok"
+                        />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{m.name}</span>
+                    <span className="rounded border border-line px-1 text-[10.5px] text-ink-2">
+                      {ACCESS_LABEL[m.access]}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

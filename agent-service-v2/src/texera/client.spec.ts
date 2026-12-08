@@ -104,3 +104,54 @@ describe("parseWorkflowContent", () => {
     expect(parsed.settings).toEqual(EMPTY_WORKFLOW_CONTENT.settings);
   });
 });
+
+describe("createTexeraClient access calls", () => {
+  it("GETs the owner name as plain text", async () => {
+    const fetchImpl = stub(() => new Response("texera\n", { status: 200 }));
+    const client = createTexeraClient("http://d", fetchImpl as unknown as typeof fetch);
+    expect(await client.getOwnerName(33, "tok")).toBe("texera");
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://d/api/access/workflow/owner/33");
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok" });
+  });
+
+  it("throws TexeraError when the owner lookup is refused", async () => {
+    const client = createTexeraClient(
+      "http://d",
+      stub(() => json({ message: "No sufficient access privilege." }, 403)) as unknown as typeof fetch,
+    );
+    await expect(client.getOwnerName(33, "t")).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("GETs the access list and keeps READ/WRITE entries with email, name and privilege", async () => {
+    const fetchImpl = stub(() =>
+      json([
+        { email: "ana@x.io", name: "ana", privilege: "WRITE" },
+        { email: "bo@x.io", name: "bo", privilege: "READ" },
+        { email: "none@x.io", name: "none", privilege: "NONE" },
+        { name: "no-email", privilege: "READ" },
+      ]),
+    );
+    const client = createTexeraClient("http://d", fetchImpl as unknown as typeof fetch);
+    const list = await client.getAccessList(33, "tok");
+    const [url] = fetchImpl.mock.calls[0] as unknown as [string];
+    expect(url).toBe("http://d/api/access/workflow/list/33");
+    expect(list).toEqual([
+      { email: "ana@x.io", name: "ana", privilege: "WRITE" },
+      { email: "bo@x.io", name: "bo", privilege: "READ" },
+    ]);
+  });
+
+  it("returns an empty list when the body is not an array", async () => {
+    const client = createTexeraClient("http://d", stub(() => json({})) as unknown as typeof fetch);
+    expect(await client.getAccessList(1, "t")).toEqual([]);
+  });
+
+  it("throws TexeraError when the access list is refused", async () => {
+    const client = createTexeraClient(
+      "http://d",
+      stub(() => json({ message: "nope" }, 401)) as unknown as typeof fetch,
+    );
+    await expect(client.getAccessList(1, "t")).rejects.toMatchObject({ status: 401, message: "nope" });
+  });
+});

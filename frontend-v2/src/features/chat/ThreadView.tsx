@@ -1,0 +1,103 @@
+import type { ReactNode } from "react";
+import type { Message, Part } from "@texera-v2/protocol";
+import { ArrowLeft } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DaySeparator } from "./MessageList";
+import { groupMessages } from "./format";
+import { MessageItem } from "./MessageItem";
+import { OperatorChip, type OperatorHandlers } from "./Parts";
+import { TypingIndicator } from "./TypingIndicator";
+
+export interface ThreadViewProps extends OperatorHandlers {
+  root: Message;
+  replies: Message[];
+  meUid: number;
+  /** Used in the header when the thread is not about an operator. */
+  channelName: string;
+  onReact: (messageId: string, emoji: string) => void;
+  onEdit?: (messageId: string, parts: Part[]) => void;
+  onDelete?: (messageId: string) => void;
+  onBack: () => void;
+  composer: ReactNode;
+  typingNames: string[];
+}
+
+/** A Slack-style thread: the root message, its replies, a typing line and the composer. */
+export function ThreadView({
+  root,
+  replies,
+  meUid,
+  channelName,
+  operatorName,
+  onHoverOperators,
+  onSelectOperator,
+  onReact,
+  onEdit,
+  onDelete,
+  onBack,
+  composer,
+  typingNames,
+}: ThreadViewProps) {
+  const handlers: OperatorHandlers = { operatorName, onHoverOperators, onSelectOperator };
+  const items = groupMessages(replies);
+  const count = replies.length;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-surface">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2.5">
+        <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}>
+          <ArrowLeft size={16} />
+        </Button>
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-semibold text-ink">Thread</div>
+          <div className="truncate text-[11.5px] text-ink-3">
+            {root.anchor ? (
+              <>
+                on <OperatorChip operatorId={root.anchor.operatorId} label={root.anchor.label} {...handlers} />
+              </>
+            ) : (
+              `in #${channelName}`
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
+        <MessageItem
+          message={root}
+          meUid={meUid}
+          showAnchor={false}
+          showThreadSummary={false}
+          {...handlers}
+          onReact={emoji => onReact(root.id, emoji)}
+          onEdit={onEdit ? parts => onEdit(root.id, parts) : undefined}
+          onDelete={onDelete ? () => onDelete(root.id) : undefined}
+        />
+        <div className="flex items-center gap-3 px-4 py-2 text-[11px] font-medium text-ink-3" role="separator">
+          <span className="h-px flex-1 bg-line" />
+          <span>{`${count} ${count === 1 ? "reply" : "replies"}`}</span>
+          <span className="h-px flex-1 bg-line" />
+        </div>
+        {items.map(({ message, compact, dayBreak }) => (
+          <div key={message.id}>
+            {dayBreak && <DaySeparator label={dayBreak} />}
+            <MessageItem
+              message={message}
+              compact={compact}
+              meUid={meUid}
+              {...handlers}
+              onReact={emoji => onReact(message.id, emoji)}
+              onEdit={onEdit ? parts => onEdit(message.id, parts) : undefined}
+              onDelete={onDelete ? () => onDelete(message.id) : undefined}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="shrink-0">
+        <TypingIndicator names={typingNames} />
+      </div>
+      <div className="shrink-0 border-t border-line px-4 py-3">{composer}</div>
+    </div>
+  );
+}

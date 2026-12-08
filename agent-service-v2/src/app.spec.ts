@@ -23,8 +23,13 @@ import { ErrorBodySchema, HealthResponseSchema, MeResponseSchema } from "@texera
 import { createApp } from "./app";
 import { fakeTexera } from "./collab/fixtures";
 import { createMemoryChangeStore } from "./ledger/store";
+import { createTestChat, makeUser, auth } from "./chat/testkit";
 
-const extraDeps = () => ({ texera: fakeTexera().client, ledgerStore: createMemoryChangeStore() });
+const extraDeps = () => ({
+  texera: fakeTexera().client,
+  ledgerStore: createMemoryChangeStore(),
+  chat: createTestChat().chat,
+});
 
 const SECRET = "test-secret-0123456789abcdef";
 
@@ -144,6 +149,7 @@ describe("GET /api/v2/workflows/:wid/changes", () => {
       version: "x",
       texera: texera.client,
       ledgerStore: store,
+      chat: createTestChat().chat,
     });
     const token = await tokenFor({ userId: 1, sub: "alice", role: "REGULAR" });
     const get = (path: string, auth = true) =>
@@ -187,5 +193,51 @@ describe("GET /api/v2/workflows/:wid/changes", () => {
       op: string;
     }[];
     expect(page.map(c => c.op)).toEqual(["setProperties"]);
+  });
+});
+
+describe("chat routes mounted on the app", () => {
+  it("answers chat routes with 401 without a login token", async () => {
+    const res = await makeApp(true).request("/api/v2/chats?wid=7");
+    expect(res.status).toBe(401);
+    expect(ErrorBodySchema.parse(await res.json()).error.code).toBe("unauthorized");
+  });
+
+  it("lists chats for a user with workflow access and creates general on first use", async () => {
+    const chat = createTestChat({ grants: { 1: [7] } });
+    const app = createApp({
+      checkDb: async () => true,
+      jwtSecret: SECRET,
+      version: "x",
+      texera: fakeTexera().client,
+      ledgerStore: createMemoryChangeStore(),
+      chat: chat.chat,
+    });
+    const { token } = await makeUser(1);
+    const res = await app.request("/api/v2/chats?wid=7", { headers: auth(token) });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { title: string }[];
+    expect(body.map(c => c.title)).toEqual(["general"]);
+  });
+
+  it("answers 403 for a workflow the user cannot open", async () => {
+    const chat = createTestChat({ grants: { 2: [7] } });
+    const app = createApp({
+      checkDb: async () => true,
+      jwtSecret: SECRET,
+      version: "x",
+      texera: fakeTexera().client,
+      ledgerStore: createMemoryChangeStore(),
+      chat: chat.chat,
+    });
+    const { token } = await makeUser(1);
+    const res = await app.request("/api/v2/chats?wid=7", { headers: auth(token) });
+    expect(res.status).toBe(403);
+    expect(ErrorBodySchema.parse(await res.json()).error.code).toBe("forbidden");
+  });
+
+  it("keeps unknown routes as 404 ErrorBody", async () => {
+    const res = await makeApp(true).request("/api/v2/chats/nope/nothing");
+    expect(res.status).toBe(404);
   });
 });

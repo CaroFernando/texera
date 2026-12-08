@@ -1,7 +1,7 @@
 import type { Server as HttpServer, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Hocuspocus } from "@hocuspocus/server";
-import { COLLAB_PATH } from "@texera-v2/protocol";
+import { COLLAB_PATH, EVENTS_PATH } from "@texera-v2/protocol";
 import { WebSocketServer } from "ws";
 
 /** Builds a Fetch API Request from a Node request, which is what Hocuspocus expects for handleConnection. */
@@ -26,7 +26,9 @@ export function startCollab(httpServer: HttpServer, hocuspocus: Hocuspocus<any>)
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     if (pathname !== COLLAB_PATH) {
-      socket.destroy();
+      // Other WebSocket endpoints (e.g. /api/v2/events) attach their own upgrade handlers;
+      // only reject paths that nobody serves.
+      if (pathname !== EVENTS_PATH) socket.destroy();
       return;
     }
     wss.handleUpgrade(req, socket, head, ws => {

@@ -24,6 +24,7 @@ import { requireUser, type AuthVariables } from "./auth/middleware";
 import { logger } from "./logger";
 import { TexeraError, type TexeraClient } from "./texera/client";
 import type { ChangeStore } from "./ledger/store";
+import { chatRoutes, type ChatRouteDeps } from "./chat/routes";
 
 export type AppDeps = {
   checkDb: () => Promise<boolean>;
@@ -31,6 +32,7 @@ export type AppDeps = {
   version: string;
   texera: TexeraClient;
   ledgerStore: ChangeStore;
+  chat: ChatRouteDeps;
 };
 
 const DEFAULT_LIMIT = 100;
@@ -101,6 +103,8 @@ export function createApp(deps: AppDeps) {
     const changes: ChangeEventDto[] = await deps.ledgerStore.list(wid, since, limit);
     return c.json(changes, 200);
   });
+
+  app.route("/", chatRoutes(deps.chat));
 
   app.notFound(c =>
     c.json<ErrorBody>({ error: { code: "not_found", message: `No route for ${c.req.method} ${c.req.path}` } }, 404),

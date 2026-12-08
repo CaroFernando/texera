@@ -15,6 +15,13 @@
       "when": 1796709343247,
       "tag": "0001_workflow_doc_and_ledger",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796711833952,
+      "tag": "0002_chat",
+      "breakpoints": true
     }
   ]
 }

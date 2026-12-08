@@ -1,0 +1,272 @@
+/**
+ * The workflow's group chat (Layout E): channel view with threads; threads open in place
+ * (back arrow), including Figma-style comment threads started from the canvas.
+ */
+import type { Chat, Member, Part } from "@texera-v2/protocol";
+import { useEffect, useMemo, useState } from "react";
+import { Spinner } from "@/components/ui/spinner";
+import { ChannelHeader, ChannelView, Composer, MessageList, ThreadView, TypingIndicator } from "@/features/chat";
+import {
+  useChannel,
+  useCreateChat,
+  useDeleteMessage,
+  useEditMessage,
+  useMarkRead,
+  useSendMessage,
+  useThread,
+  useToggleReaction,
+} from "@/features/chat-data";
+
+const AGENTS = [{ handle: "texera", name: "Texera" }];
+
+/** A comment the user is starting from the canvas (C tool) that has no message yet. */
+export interface DraftComment {
+  operatorId: string;
+  label: string;
+}
+
+export interface ChatPanelProps {
+  wid: number;
+  chats: Chat[];
+  activeChatId: string;
+  onSelectChat(id: string): void;
+  meUid: number;
+  members: Member[];
+  onlineUids: number[];
+  operators: { id: string; label: string }[];
+  operatorName(id: string): string | undefined;
+  selection: { id: string; label: string }[];
+  onClearSelection(): void;
+  onHoverOperators(ids: string[]): void;
+  onSelectOperator(id: string): void;
+  threadRootId: string | null;
+  onOpenThread(rootId: string | null): void;
+  draftComment: DraftComment | null;
+  onDraftCommentDone(rootId: string | null): void;
+  typing: Record<string, { uid: number; name: string; threadRootId: string | null }[]>;
+  sendTyping(chatId: string, threadRootId: string | null): void;
+}
+
+export function ChatPanel(props: ChatPanelProps) {
+  const { wid, chats, activeChatId, onSelectChat, meUid, members, onlineUids } = props;
+  const createChat = useCreateChat(wid);
+  const chat = chats.find(c => c.id === activeChatId);
+  const header = (
+    <ChannelHeader
+      chats={chats}
+      currentChatId={activeChatId}
+      onSelectChat={onSelectChat}
+      onCreateChat={title =>
+        createChat.mutate(title, {
+          onSuccess: c => onSelectChat(c.id),
+        })
+      }
+      memberCount={members.length}
+      members={members}
+      onlineUids={onlineUids}
+    />
+  );
+
+  if (props.draftComment) return <DraftCommentView {...props} chatTitle={chat?.title ?? "general"} />;
+  if (props.threadRootId) return <ThreadPane {...props} chatTitle={chat?.title ?? "general"} />;
+  return <ChannelPane {...props} header={header} meUid={meUid} />;
+}
+
+function typingNames(typing: ChatPanelProps["typing"], chatId: string, threadRootId: string | null): string[] {
+  return (typing[chatId] ?? []).filter(t => t.threadRootId === threadRootId).map(t => t.name);
+}
+
+function useMessageActions() {
+  const react = useToggleReaction();
+  const edit = useEditMessage();
+  const del = useDeleteMessage();
+  const [error, setError] = useState<string | null>(null);
+  const fail = (what: string) => (e: unknown) =>
+    setError(`Couldn't ${what}${e instanceof Error && e.message ? `: ${e.message}` : "."}`);
+  return {
+    error,
+    clearError: () => setError(null),
+    actions: {
+      onReact: (id: string, emoji: string) => react.mutate({ id, emoji }, { onError: fail("update the reaction") }),
+      onEdit: (id: string, parts: Part[]) => edit.mutate({ id, parts }, { onError: fail("edit the message") }),
+      onDelete: (id: string) => del.mutate(id, { onError: fail("delete the message") }),
+    },
+  };
+}
+
+/** Dismissible error line for failed edits, deletes and reactions. */
+function ActionError({ error, onClose }: { error: string | null; onClose(): void }) {
+  if (!error) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center gap-2 border-b border-err/30 bg-err/10 px-3 py-1.5 text-[12px] text-err"
+    >
+      <span className="flex-1">{error}</span>
+      <button
+        type="button"
+        onClick={onClose}
+        className="cursor-pointer text-err/80 hover:text-err"
+        aria-label="Dismiss"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+function ChannelPane(props: ChatPanelProps & { header: React.ReactNode }) {
+  const { activeChatId, meUid } = props;
+  const channel = useChannel(activeChatId);
+  const send = useSendMessage(activeChatId);
+  const markRead = useMarkRead(activeChatId);
+  const { actions, error, clearError } = useMessageActions();
+  const mentionable = useMemo(() => props.members.filter(m => m.uid !== meUid), [props.members, meUid]);
+
+  // Reading the channel clears its unread count.
+  const lastId = channel.messages.at(-1)?.id;
+  const { mutate: markReadMutate } = markRead;
+  useEffect(() => {
+    if (lastId && !lastId.startsWith("temp:")) markReadMutate(undefined);
+  }, [lastId, markReadMutate]);
+
+  return (
+    <ChannelView
+      header={
+        <>
+          {props.header}
+          <ActionError error={error} onClose={clearError} />
+        </>
+      }
+      list={
+        channel.isLoading ? (
+          <div className="grid h-full place-items-center">
+            <Spinner label="Loading messages" />
+          </div>
+        ) : (
+          <MessageList
+            messages={channel.messages}
+            meUid={meUid}
+            operatorName={props.operatorName}
+            onHoverOperators={props.onHoverOperators}
+            onSelectOperator={props.onSelectOperator}
+            onOpenThread={id => props.onOpenThread(id)}
+            onLoadOlder={() => void channel.fetchOlder()}
+            hasOlder={channel.hasOlder}
+            {...actions}
+          />
+        )
+      }
+      typing={<TypingIndicator names={typingNames(props.typing, activeChatId, null)} />}
+      composer={
+        <Composer
+          members={mentionable}
+          agents={AGENTS}
+          operators={props.operators}
+          selection={props.selection}
+          onClearSelection={props.onClearSelection}
+          placeholder="Message the team · @ to mention, # for an operator"
+          onTyping={() => props.sendTyping(activeChatId, null)}
+          onSend={parts =>
+            send.mutateAsync({
+              parts,
+              context: props.selection.length ? { selection: props.selection.map(s => s.id) } : undefined,
+            })
+          }
+        />
+      }
+    />
+  );
+}
+
+function ThreadPane(props: ChatPanelProps & { chatTitle: string }) {
+  const rootId = props.threadRootId!;
+  const thread = useThread(rootId);
+  const send = useSendMessage(props.activeChatId);
+  const { actions, error, clearError } = useMessageActions();
+  const mentionable = useMemo(() => props.members.filter(m => m.uid !== props.meUid), [props.members, props.meUid]);
+
+  if (thread.isLoading || !thread.data) {
+    return (
+      <div className="grid h-full place-items-center">
+        <Spinner label="Loading thread" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full flex-col">
+      <ActionError error={error} onClose={clearError} />
+      <div className="min-h-0 flex-1">
+        <ThreadView
+          root={thread.data.root}
+          replies={thread.data.replies}
+          meUid={props.meUid}
+          channelName={props.chatTitle}
+          operatorName={props.operatorName}
+          onHoverOperators={props.onHoverOperators}
+          onSelectOperator={props.onSelectOperator}
+          onBack={() => props.onOpenThread(null)}
+          typingNames={typingNames(props.typing, props.activeChatId, rootId)}
+          {...actions}
+          composer={
+            <Composer
+              members={mentionable}
+              agents={AGENTS}
+              operators={props.operators}
+              placeholder="Reply… @Texera to ask the agent"
+              autoFocus
+              showAlsoToChannel
+              channelName={props.chatTitle}
+              onTyping={() => props.sendTyping(props.activeChatId, rootId)}
+              onSend={(parts, { alsoToChannel }) => send.mutateAsync({ parts, threadRootId: rootId, alsoToChannel })}
+            />
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Starting a comment on an operator: the first message becomes an anchored thread root. */
+function DraftCommentView(props: ChatPanelProps & { chatTitle: string }) {
+  const draft = props.draftComment!;
+  const send = useSendMessage(props.activeChatId);
+  const mentionable = useMemo(() => props.members.filter(m => m.uid !== props.meUid), [props.members, props.meUid]);
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+        <button
+          type="button"
+          className="cursor-pointer rounded-md px-1.5 py-1 text-[13px] text-ink-2 hover:bg-ink/[0.06]"
+          onClick={() => props.onDraftCommentDone(null)}
+        >
+          ← Back
+        </button>
+        <span className="text-[14px] font-semibold">New comment</span>
+        <span className="truncate text-[12px] text-ink-3">
+          on {props.operatorName(draft.operatorId) ?? draft.label}
+        </span>
+      </div>
+      <div className="grid flex-1 place-items-center p-6 text-center text-[12.5px] text-ink-3">
+        Start a conversation about this operator. Everyone on the workflow sees it in #{props.chatTitle} and on the
+        canvas.
+      </div>
+      <div className="px-3 pb-3">
+        <Composer
+          members={mentionable}
+          agents={AGENTS}
+          operators={props.operators}
+          placeholder="Add a comment… @ to mention"
+          autoFocus
+          onSend={async parts => {
+            const m = await send.mutateAsync({
+              parts,
+              anchor: { operatorId: draft.operatorId, label: props.operatorName(draft.operatorId) ?? draft.label },
+            });
+            props.onDraftCommentDone(m.id);
+          }}
+        />
+      </div>
+    </div>
+  );
+}

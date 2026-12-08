@@ -57,6 +57,9 @@ export default defineConfig({
     dedupe: ["zod", "react", "react-dom", "yjs", "ajv"],
   },
   server: { port: 5173, strictPort: true, proxy },
+  // @texera-v2/protocol is linked source that changes with the backend: never serve a stale pre-bundle.
+  // Its CommonJS dependencies still need pre-bundling, so list them explicitly.
+  optimizeDeps: { exclude: ["@texera-v2/protocol"], include: ["ajv", "yjs", "zod"] },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
