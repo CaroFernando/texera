@@ -47,6 +47,7 @@ import {
 } from "./preview-mapping";
 import { runEdgeProps, toRunBadge, type RunStats } from "./run-stats";
 import { AgentBadge } from "./AgentBadge";
+import type { OperatorCategory } from "./operator-category";
 import { useAgentTour, useSuggestionBaseline, useSuggestionMotion } from "./use-suggestion-motion";
 import { useFollowAgent } from "./use-follow-agent";
 import { deleteSelection, linkLockedBy } from "./graph-edits";
@@ -89,6 +90,8 @@ export interface WorkflowCanvasProps {
   readOnly?: boolean;
   /** Display label per operator type (defaults to the type id). */
   typeLabels?: Record<string, string>;
+  /** operatorType → colour family (see operator-category.ts). */
+  typeCategories?: Record<string, OperatorCategory>;
   /** Selected operator ids. Owned by the parent. */
   selection: string[];
   /** Called only for user selection changes, never for prop-driven updates. */
@@ -157,6 +160,7 @@ function CanvasInner({
   origin,
   readOnly = false,
   typeLabels,
+  typeCategories,
   selection,
   onSelectionChange,
   remoteSelections = NO_REMOTE_SELECTIONS,
@@ -259,7 +263,12 @@ function CanvasInner({
   const highlightedSet = useMemo(() => new Set(highlighted ?? []), [highlighted]);
 
   const nodes = useMemo<OperatorFlowNode[]>(() => {
-    const live = toFlowNodes(graph, { selected: selectedSet, remoteSelections, typeLabels }).map(n => {
+    const live = toFlowNodes(graph, {
+      selected: selectedSet,
+      remoteSelections,
+      typeLabels,
+      categories: typeCategories,
+    }).map(n => {
       const item = plan?.operators[n.id];
       return {
         ...n,
@@ -291,7 +300,7 @@ function CanvasInner({
     const leaving = motion.leavingGhosts.map(g => {
       const [n] = toFlowNodes(
         { operators: [g.operator], links: [], positions: { [g.operator.operatorID]: g.position } },
-        { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels },
+        { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels, categories: typeCategories },
       );
       return {
         ...n,
@@ -313,7 +322,7 @@ function CanvasInner({
         links: [],
         positions: Object.fromEntries(plan.ghostOperators.map(g => [g.operator.operatorID, g.position])),
       },
-      { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels },
+      { selected: NO_SELECTED, remoteSelections: NO_REMOTE_SELECTIONS, typeLabels, categories: typeCategories },
     ).map(n => {
       const item = plan.operators[n.id];
       return {
@@ -342,6 +351,7 @@ function CanvasInner({
     selectedSet,
     remoteSelections,
     typeLabels,
+    typeCategories,
     dragPositions,
     measured,
     readOnly,

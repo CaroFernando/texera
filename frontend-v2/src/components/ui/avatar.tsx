@@ -43,10 +43,15 @@ export function Avatar({ name, color, kind = "human", size = 24, className }: Av
       title={name}
       className={cn(
         "inline-flex shrink-0 items-center justify-center font-semibold text-white select-none",
-        isAgent ? "rounded-[30%]" : "rounded-full",
+        isAgent ? "rounded-[30%] text-on-ai" : "rounded-full",
         className,
       )}
-      style={{ width: size, height: size, background: color ?? colorFor(name), fontSize: size * 0.4 }}
+      style={{
+        width: size,
+        height: size,
+        background: color ?? (isAgent ? "var(--color-ai)" : colorFor(name)),
+        fontSize: size * 0.4,
+      }}
     >
       {isAgent ? (
         <Sparkles width={size * 0.55} height={size * 0.55} strokeWidth={2.2} aria-hidden="true" />

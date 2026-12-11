@@ -1,4 +1,5 @@
 import { MarkerType, type Edge, type Node } from "@xyflow/react";
+import type { OperatorCategory } from "./operator-category";
 import type { Annotation, OperatorLink, PortDescription } from "@texera-v2/protocol";
 import type { WorkflowGraph } from "./use-workflow-graph";
 import type { SuggestionItem } from "./preview-mapping";
@@ -16,6 +17,8 @@ export interface OperatorNodeData extends Record<string, unknown> {
   operatorType: string;
   displayName: string;
   typeLabel: string;
+  /** Colour family from the operator's group; undefined → neutral. */
+  category?: OperatorCategory;
   inputPorts: string[];
   outputPorts: string[];
   disabled: boolean;
@@ -66,6 +69,7 @@ export interface FlowNodeOptions {
   remoteSelections: Record<string, RemoteSelection[]>;
   /** Display label for each operator type (defaults to the type id). */
   typeLabels?: Record<string, string>;
+  categories?: Record<string, OperatorCategory>;
 }
 
 const portIds = (ports: PortDescription[]) => ports.map(p => p.portID);
@@ -80,6 +84,7 @@ export function toFlowNodes(graph: WorkflowGraph, opts: FlowNodeOptions): Operat
       operatorType: op.operatorType,
       displayName: op.customDisplayName || op.operatorType,
       typeLabel: opts.typeLabels?.[op.operatorType] ?? op.operatorType,
+      category: opts.categories?.[op.operatorType],
       inputPorts: portIds(op.inputPorts),
       outputPorts: portIds(op.outputPorts),
       disabled: op.isDisabled === true,

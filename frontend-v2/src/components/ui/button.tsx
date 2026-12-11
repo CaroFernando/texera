@@ -28,6 +28,10 @@ const buttonVariants = cva(
       variant: {
         primary: "bg-brand text-on-accent hover:bg-brand/90",
         agent: "bg-agent text-on-accent hover:bg-agent/90",
+        /** Texera's actions (accept its proposal). */
+        ai: "bg-ai text-on-ai shadow-sm hover:bg-ai/90",
+        /** The main "do it" action (Run). */
+        go: "bg-go text-on-go shadow-sm hover:bg-go/90",
         outline: "border border-line-strong bg-surface text-ink hover:bg-paper",
         ghost: "text-ink-2 hover:bg-ink/[0.06] hover:text-ink",
         danger: "text-err hover:bg-err/10",

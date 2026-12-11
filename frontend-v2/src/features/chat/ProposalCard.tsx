@@ -34,7 +34,7 @@ export interface ProposalCardProps {
 }
 
 const STATUS_CLASS: Record<Proposal["status"], string> = {
-  pending: "bg-agent-soft text-agent",
+  pending: "bg-ai-soft text-ai",
   accepted: "bg-ok/10 text-ok",
   rejected: "bg-ink/[0.06] text-ink-3",
   stale: "bg-warn/15 text-warn",
@@ -71,11 +71,11 @@ export function ProposalCard({
       data-status={status}
       className={cn(
         "mt-2 rounded-xl border bg-surface p-3",
-        status === "pending" ? "border-agent/40 shadow-[0_0_0_3px_var(--color-agent-soft)]" : "border-line",
+        status === "pending" ? "border-ai/50 shadow-[0_0_0_3px_var(--color-ai-soft)]" : "border-line",
       )}
     >
       <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">
-        <Wand2 size={13} className="text-agent" aria-hidden="true" />
+        <Wand2 size={13} className="text-ai" aria-hidden="true" />
         <span className="whitespace-nowrap">{`Proposal #${proposal.number}`}</span>
         <span className={cn("ml-auto rounded-full px-2 py-0.5 text-[10.5px] font-medium", STATUS_CLASS[status])}>
           {PROPOSAL_STATUS_LABEL[status]}
@@ -114,7 +114,7 @@ export function ProposalCard({
       )}
       {status === "pending" && canAct && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button variant="agent" size="sm" onClick={onAccept} disabled={actionsDisabled}>
+          <Button variant="ai" size="sm" onClick={onAccept} disabled={actionsDisabled}>
             <Check size={13} /> Accept
           </Button>
           <Button size="sm" onClick={onReject} disabled={actionsDisabled}>

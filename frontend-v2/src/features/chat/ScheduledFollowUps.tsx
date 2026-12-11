@@ -33,7 +33,7 @@ export function ScheduledFollowUps({ followUps, onCancel, onOpen }: ScheduledFol
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}
-        className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-agent hover:bg-agent-soft"
+        className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ai hover:bg-ai-soft"
       >
         <AlarmClock size={13} aria-hidden="true" />
         {`${pending.length} scheduled`}

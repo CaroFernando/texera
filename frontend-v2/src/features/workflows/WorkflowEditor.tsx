@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/components/ui/cn";
+import { operatorCategories } from "@/features/canvas/operator-category";
 import { WorkflowCanvas } from "@/features/canvas/WorkflowCanvas";
 import { useWorkflowGraph } from "@/features/canvas/use-workflow-graph";
 import { OperatorCatalog } from "@/features/operator-catalog/OperatorCatalog";
@@ -91,6 +92,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
       ),
     [metadata.data],
   );
+  const typeCategories = useMemo(() => operatorCategories(metadata.data), [metadata.data]);
 
   const readOnly = session.readOnly || session.status !== "synced";
   // Stable references per awareness change, so the canvas does not rebuild nodes on every render.
@@ -433,6 +435,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             }
           }}
           typeLabels={typeLabels}
+          typeCategories={typeCategories}
           selection={liveSelection}
           onSelectionChange={ids => {
             setSelection(ids);
@@ -508,7 +511,7 @@ export function WorkflowEditor({ wid }: { wid: number }) {
               className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[11.5px] text-ink-2 hover:text-ink"
               title="Texera agent settings"
             >
-              <Sparkles size={12} className="text-agent" />
+              <Sparkles size={12} className="text-ai" />
               {agentState.data.settings.edit === "auto" ? "Texera applies changes" : "Texera proposes changes"}
             </button>
           )}
@@ -741,12 +744,10 @@ function CanvasToolbar({
         aria-pressed={hideSuggestions}
         title={hideSuggestions ? "Show Texera's suggestions on the canvas" : "Hide Texera's suggestions (only for you)"}
       >
-        {hideSuggestions ? <EyeOff size={14} /> : <Sparkles size={14} className="text-agent" />}
+        {hideSuggestions ? <EyeOff size={14} /> : <Sparkles size={14} className="text-ai" />}
         {hideSuggestions ? "Suggestions hidden" : "Suggestions"}
         {suggestionCount > 0 && (
-          <span className="rounded-full bg-agent/15 px-1.5 text-[10.5px] font-semibold text-agent">
-            {suggestionCount}
-          </span>
+          <span className="rounded-full bg-ai/15 px-1.5 text-[10.5px] font-semibold text-ai">{suggestionCount}</span>
         )}
       </button>
       <button

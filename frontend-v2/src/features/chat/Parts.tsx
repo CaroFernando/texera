@@ -62,7 +62,7 @@ export function Parts({ parts, ...handlers }: { parts: Part[] } & OperatorHandle
           return (
             <span
               key={i}
-              className={cn("font-semibold", isAgent && "text-agent")}
+              className={cn("font-semibold", isAgent && "text-ai")}
               style={isAgent ? undefined : { color: colorFor(p.target.name) }}
             >
               {`@${p.target.name}`}

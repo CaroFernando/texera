@@ -7,7 +7,7 @@ export const PRIVATE_COMPOSER_PLACEHOLDER = "Ask Texera anything about this work
 export function PrivateChatIntro() {
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-      <span className="grid size-9 place-items-center rounded-full bg-agent-soft text-agent">
+      <span className="grid size-9 place-items-center rounded-full bg-ai-soft text-ai">
         <Lock size={16} aria-hidden="true" />
       </span>
       <p className="text-[14px] font-medium text-ink">Ask Texera anything about this workflow.</p>

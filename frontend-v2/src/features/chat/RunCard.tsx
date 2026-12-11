@@ -54,14 +54,14 @@ export function RunCard({
       data-status={run.status}
       className={cn(
         "mt-2 rounded-xl border bg-surface p-3",
-        run.status === "pending_approval" ? "border-agent/40" : "border-line",
+        run.status === "pending_approval" ? "border-ai/50" : "border-line",
         (run.status === "cancelled" || run.status === "denied") && "opacity-70",
       )}
     >
       {run.status === "pending_approval" && (
         <>
           <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">
-            <Play size={13} className="text-agent" aria-hidden="true" />
+            <Play size={13} className="text-ai" aria-hidden="true" />
             Texera wants to run the workflow
             <span className="ml-auto text-[11px] font-normal text-ink-3">{`Run #${run.number}`}</span>
           </div>

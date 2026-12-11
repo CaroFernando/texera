@@ -40,6 +40,15 @@
   stroke: var(--color-agent);
 }
 
+/* Operator tile: node colour, lightly tinted by its category (--op-cat, set on the tile). */
+.tx-op-tile {
+  background: color-mix(in srgb, var(--op-cat, transparent) 12%, var(--color-node));
+}
+
+.tx-op-tile:hover {
+  background: color-mix(in srgb, var(--op-cat, var(--color-ink)) 20%, var(--color-node));
+}
+
 .react-flow__controls {
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
 }
@@ -57,11 +66,11 @@
 
 /* Suggestion overlay (preview-mapping.ts). Added links are dashed accent; live drafts animate; removed links are red. */
 .tx-preview-edge-added {
-  stroke: var(--color-agent);
+  stroke: var(--color-ai);
 }
 
 .tx-preview-edge-draft {
-  stroke: var(--color-agent);
+  stroke: var(--color-ai);
   animation: tx-preview-dash 1s linear infinite;
 }
 
@@ -82,7 +91,7 @@
 
 @keyframes tx-suggestion-pulse {
   50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-agent) 25%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-ai) 30%, transparent);
   }
 }
 
@@ -133,7 +142,7 @@
 
 /* New added link: a solid trace draws itself source → target, then fades into the dashed link. */
 .tx-edge-draw {
-  stroke: var(--color-agent);
+  stroke: var(--color-ai);
   stroke-dasharray: 1 1;
   opacity: 0;
   animation: tx-edge-draw 500ms ease-out both;
@@ -231,7 +240,7 @@
   }
   25% {
     opacity: 1;
-    box-shadow: 0 0 16px 4px color-mix(in srgb, var(--color-agent) 45%, transparent);
+    box-shadow: 0 0 16px 4px color-mix(in srgb, var(--color-ai) 45%, transparent);
   }
   100% {
     opacity: 0;

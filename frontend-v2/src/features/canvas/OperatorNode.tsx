@@ -6,6 +6,7 @@ import { cn } from "@/components/ui/cn";
 import type { OperatorFlowNode } from "./flow-mapping";
 import type { PreviewKind, SuggestionItem } from "./preview-mapping";
 import type { MotionKind } from "./suggestion-motion";
+import type { OperatorCategory } from "./operator-category";
 import type { RunBadge, RunTone } from "./run-stats";
 
 /** Operator icon from /operator_images; falls back to a generic glyph when the PNG is missing. */
@@ -23,6 +24,11 @@ function OperatorIcon({ operatorType, size }: { operatorType: string; size: numb
       className="shrink-0 object-contain select-none dark:[filter:invert(1)_hue-rotate(180deg)]"
     />
   );
+}
+
+/** Category colour as a CSS variable, read by the tile tint (`.tx-op-tile`) and the top stripe. */
+function categoryStyle(category: OperatorCategory | undefined): CSSProperties | undefined {
+  return category ? ({ "--op-cat": `var(--tx-cat-${category})` } as CSSProperties) : undefined;
 }
 
 /** Ports are spread evenly down the side of the square. */
@@ -68,7 +74,7 @@ export function ReasonNote({ rationales, className }: { rationales: string[]; cl
     >
       {/* Clamp on the inner element so padding on the box never shows a cut-off fourth line. */}
       <p className="line-clamp-3">
-        <span className="font-semibold text-agent">Why: </span>
+        <span className="font-semibold text-ai">Why: </span>
         {text}
       </p>
     </div>
@@ -119,12 +125,12 @@ function InlineDiff({ item, onOpen, motion }: { item: SuggestionItem; onOpen?: (
       disabled={!onOpen}
       aria-label={`Suggested change by ${item.agentName} (${item.tag})`}
       className={cn(
-        "nodrag nopan absolute top-[108px] left-1/2 z-10 flex w-[200px] -translate-x-1/2 cursor-pointer flex-col gap-1 rounded-md border border-lock bg-surface p-1.5 text-left shadow-sm disabled:cursor-default",
+        "nodrag nopan absolute top-[108px] left-1/2 z-10 flex w-[200px] -translate-x-1/2 cursor-pointer flex-col gap-1 rounded-md border border-ai/60 bg-surface p-1.5 text-left shadow-sm disabled:cursor-default",
         entering && "tx-diff-enter",
       )}
     >
       <span className="flex items-center justify-between gap-1">
-        <span className="rounded bg-lock-soft px-1 text-[10px] font-semibold text-lock">{item.tag}</span>
+        <span className="rounded bg-ai-soft px-1 text-[10px] font-semibold text-ai">{item.tag}</span>
         <MoreChip count={item.moreCount} />
       </span>
       <ReasonNote rationales={item.rationales} className="w-full" />
@@ -166,7 +172,7 @@ function RunTooltip({ run }: { run: RunBadge }) {
     >
       <span>{run.state}</span>
       {run.source === "agent" ? (
-        <span className="w-fit rounded bg-agent-soft px-1 text-[10px] font-semibold text-agent">Agent run</span>
+        <span className="w-fit rounded bg-ai-soft px-1 text-[10px] font-semibold text-ai">Agent run</span>
       ) : null}
     </div>
   );
@@ -215,7 +221,7 @@ function AnnotationMarker({ displayName, annotations, onOpenMessage, onResolve }
         onClick={() => setOpen(o => !o)}
         className={cn(
           "flex h-5 cursor-pointer items-center gap-1 rounded-full border bg-surface px-1.5 text-[10px] font-semibold text-ink shadow-sm",
-          allDraft ? "border-dashed border-line-strong text-ink-2 opacity-80" : "border-agent",
+          allDraft ? "border-dashed border-line-strong text-ink-2 opacity-80" : "border-ai",
         )}
       >
         <AnnotationKindIcon kind={top} size={11} />
@@ -292,7 +298,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
   const outline = selected
     ? "0 0 0 2px var(--color-agent)"
     : previewKind === "modified"
-      ? "0 0 0 2px var(--color-agent)"
+      ? "0 0 0 2px var(--color-ai)"
       : data.highlighted
         ? "0 0 0 3px color-mix(in srgb, var(--color-agent) 45%, transparent)"
         : remoteColor
@@ -300,10 +306,10 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           : undefined;
   const borderClass =
     previewKind === "added"
-      ? "border-dashed border-agent"
+      ? "border-dashed border-ai"
       : previewKind === "removed"
         ? "border-dashed border-err"
-        : "border-line-strong";
+        : "border-node-line";
   const lockTitle = data.lock ? `Texera is editing this (${data.lock.holderLabel})` : undefined;
   const annotations = !ghost && data.annotations && data.annotations.length > 0 ? data.annotations : null;
   const run = data.run;
@@ -339,14 +345,18 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
 
       <div
         className={cn(
-          "grid h-[60px] w-[60px] place-items-center rounded-[var(--op-radius)] border-2 transition-[background-color,box-shadow]",
+          "relative grid h-[60px] w-[60px] place-items-center overflow-hidden rounded-[var(--op-radius)] border-2 shadow-[0_1px_3px_rgb(0_0_0/0.25)] transition-[background-color,box-shadow]",
           runBorder ?? borderClass,
-          selected ? "bg-agent-soft" : "bg-surface hover:bg-paper",
+          selected ? "bg-agent-soft" : "tx-op-tile",
           ghost && draft && "tx-suggestion-draft",
           previewKind === "removed" && motion === "enter" && "tx-removed-shake",
         )}
-        style={{ boxShadow: outline }}
+        style={{ ...(outline ? { boxShadow: outline } : null), ...categoryStyle(data.category) }}
       >
+        {/* Category stripe along the top edge (source, clean, transform, …). */}
+        {data.category ? (
+          <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[4px] bg-[var(--op-cat)]" />
+        ) : null}
         <span className={cn("grid place-items-center", ghost && "opacity-70")}>
           <OperatorIcon key={data.operatorType} operatorType={data.operatorType} size={35} />
         </span>
@@ -356,7 +366,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
       {ghost && motion === "enter" ? (
         <span
           aria-hidden="true"
-          className="tx-sparkle pointer-events-none absolute inset-[-6px] rounded-[calc(var(--op-radius)+6px)] border-2 border-agent"
+          className="tx-sparkle pointer-events-none absolute inset-[-6px] rounded-[calc(var(--op-radius)+6px)] border-2 border-ai"
         />
       ) : null}
 
@@ -365,11 +375,11 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
         <>
           <span
             aria-hidden="true"
-            className="tx-materialize-dashed pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-dashed border-agent"
+            className="tx-materialize-dashed pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-dashed border-ai"
           />
           <span
             aria-hidden="true"
-            className="tx-materialize-glow pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-agent"
+            className="tx-materialize-glow pointer-events-none absolute inset-[-4px] rounded-[calc(var(--op-radius)+4px)] border-2 border-ai"
           />
         </>
       ) : null}
@@ -437,7 +447,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
       {/* Ghost: who suggested it, from where. Removed: the tag, with the suggestion's number. */}
       {ghost && suggestion ? (
         <div className="pointer-events-none absolute top-[88px] left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
-          <span className="rounded bg-agent-soft px-1.5 text-[10px] font-semibold whitespace-nowrap text-agent">
+          <span className="rounded bg-ai-soft px-1.5 text-[10px] font-semibold whitespace-nowrap text-ai">
             {`+ suggested by ${suggestion.agentName} · ${suggestion.tag}`}
           </span>
           {suggestion.originLabel ? (
@@ -446,7 +456,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
           <MoreChip count={suggestion.moreCount} />
           <ReasonNote
             rationales={suggestion.rationales}
-            className="mt-0.5 rounded-md border border-agent/40 bg-surface/95 px-1.5 py-1 shadow-sm"
+            className="mt-0.5 rounded-md border border-ai/50 bg-surface/95 px-1.5 py-1 shadow-sm"
           />
         </div>
       ) : null}
@@ -475,7 +485,7 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
         <div className="group absolute top-[86px] left-1/2 -translate-x-1/2 rounded bg-surface/90 px-1.5 font-mono text-[10px] whitespace-nowrap text-ink-2">
           {run.chip}
           {run.source === "agent" ? (
-            <span className="ml-1 text-agent" aria-hidden="true">
+            <span className="ml-1 text-ai" aria-hidden="true">
               ●
             </span>
           ) : null}

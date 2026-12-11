@@ -35,7 +35,7 @@ export function FollowUpChip({ followUp, onCancel, cancelling = false }: FollowU
       title={followUp.note}
       className="mt-1.5 flex max-w-full flex-wrap items-center gap-1.5 rounded-md border border-line bg-paper/60 px-2 py-1 text-[12px] text-ink-2"
     >
-      <AlarmClock size={13} aria-hidden="true" className={pending ? "shrink-0 text-agent" : "shrink-0 text-ink-3"} />
+      <AlarmClock size={13} aria-hidden="true" className={pending ? "shrink-0 text-ai" : "shrink-0 text-ink-3"} />
       <span className={pending ? "min-w-0" : "min-w-0 text-ink-3"}>{text}</span>
       {!pending && followUp.detail && (
         <span className="min-w-0 text-[11.5px] text-ink-3">{`(${followUp.detail})`}</span>

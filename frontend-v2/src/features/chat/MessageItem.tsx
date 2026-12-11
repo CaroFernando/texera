@@ -151,7 +151,7 @@ export function MessageItem({
         {!compact && (
           <div className="flex items-baseline gap-2">
             <span className="text-[13px] font-semibold text-ink">{name}</span>
-            {isAgent && <span className="rounded bg-agent-soft px-1 text-[10px] font-medium text-agent">agent</span>}
+            {isAgent && <span className="rounded bg-ai-soft px-1 text-[10px] font-medium text-ai">agent</span>}
             <time dateTime={message.createdAt} className="text-[11px] text-ink-3">
               {timeLabel}
             </time>

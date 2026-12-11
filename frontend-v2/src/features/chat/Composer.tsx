@@ -360,7 +360,7 @@ export function Composer({
             >
               {trigger.kind === "@" && <Avatar name={o.label} kind={o.agent ? "agent" : "human"} size={18} />}
               <span className="truncate">{o.label}</span>
-              {o.agent && <span className="ml-auto rounded bg-agent-soft px-1 text-[10px] text-agent">agent</span>}
+              {o.agent && <span className="ml-auto rounded bg-ai-soft px-1 text-[10px] text-ai">agent</span>}
             </button>
           ))}
         </div>

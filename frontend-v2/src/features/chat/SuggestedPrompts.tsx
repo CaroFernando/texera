@@ -18,9 +18,9 @@ export function SuggestedPrompts({ selectionLabel, onAsk, disabled = false }: Su
           type="button"
           disabled={disabled}
           onClick={() => onAsk(prompt)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[12px] text-ink-2 hover:border-agent hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[12px] text-ink-2 hover:border-ai hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Sparkles size={12} className="text-agent" aria-hidden="true" />
+          <Sparkles size={12} className="text-ai" aria-hidden="true" />
           {prompt}
         </button>
       ))}

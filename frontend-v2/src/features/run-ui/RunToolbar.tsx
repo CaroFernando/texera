@@ -80,7 +80,7 @@ export function RunToolbar({
       )}
 
       {paused || busyTransition || active ? null : (
-        <Button variant="primary" size="sm" onClick={onRun} disabled={!canRun || cuid === null}>
+        <Button variant="go" size="sm" onClick={onRun} disabled={!canRun || cuid === null}>
           <Play size={13} /> Run
         </Button>
       )}

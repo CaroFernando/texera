@@ -19,9 +19,12 @@
 
 /*
  * Texera v2 design tokens ("Palette v3").
- * Neutral base; color only carries meaning. Accent = Texera blue. Blue is also the
- * agent's identity: the agent *is* Texera. Every color is a CSS variable switched by
- * the `.dark` class on <html> (kept in sync by src/stores/theme.ts).
+ * Neutral base; color only carries meaning, in muted dusty tones that match the slate UI. Accent = Texera blue for the plain UI chrome
+ * (focus, selection, navigation). Violet (`ai`) is reserved for what the agent does:
+ * suggestions, its reasoning, its badge and its chat replies, so agent work stands out.
+ * `go` is the filled color of the main "do it" action (Run). Operators are tinted by
+ * category (`cat-*`). Every color is a CSS variable switched by the `.dark` class on
+ * <html> (kept in sync by src/stores/theme.ts).
  */
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -50,6 +53,13 @@
   --color-on-accent: var(--tx-on-accent);
   --color-steel: var(--tx-steel);
   --color-agent-soft: var(--tx-accent-soft);
+  --color-ai: var(--tx-ai);
+  --color-ai-soft: var(--tx-ai-soft);
+  --color-on-ai: var(--tx-on-ai);
+  --color-go: var(--tx-go);
+  --color-on-go: var(--tx-on-go);
+  --color-node: var(--tx-node);
+  --color-node-line: var(--tx-node-line);
   --color-lock: var(--tx-lock);
   --color-lock-soft: var(--tx-lock-soft);
   --color-ok: var(--tx-ok);
@@ -66,20 +76,20 @@
 
 :root {
   color-scheme: light;
-  --tx-canvas: #f1f4f3;
-  --tx-canvas-grid: #c5d2d7;
-  --tx-sidebar: #e2eaec;
+  --tx-canvas: #e9eef1;
+  --tx-canvas-grid: #bccbd2;
+  --tx-sidebar: #f7f9fa;
   --tx-sidebar-ink: #586c77;
-  --tx-topbar: #dce5e8;
+  --tx-topbar: #ffffff;
   --tx-surface: #ffffff;
   --tx-paper: #edf3f4;
   --tx-raised: #ffffff;
-  --tx-line: #d5dfe2;
-  --tx-line-strong: #b9c9cf;
+  --tx-line: #d3dde1;
+  --tx-line-strong: #aebfc6;
   --tx-ink: #263b49;
   --tx-ink-2: #586c77;
-  --tx-ink-3: #7d8e96;
-  --tx-dot: #c5d2d7;
+  --tx-ink-3: #6b7d86;
+  --tx-dot: #bccbd2;
 
   --tx-brand: #304b60;
   --tx-accent: #526f82;
@@ -93,37 +103,45 @@
   --tx-lock: #98783b;
   --tx-lock-soft: #f3ecdd;
 
-  --tx-cat-source: #557e68;
-  --tx-cat-clean: #526f82;
-  --tx-cat-transform: #66788f;
-  --tx-cat-aggregate: #7d7290;
-  --tx-cat-visualize: #98783b;
-  --tx-cat-ml: #a85f63;
-  --tx-cat-code: #586c77;
+  --tx-cat-source: #5a8a70;
+  --tx-cat-clean: #4f8396;
+  --tx-cat-transform: #62739e;
+  --tx-cat-aggregate: #a97c52;
+  --tx-cat-visualize: #9a8445;
+  --tx-cat-ml: #a3666a;
+  --tx-cat-code: #6a7a86;
+
+  --tx-ai: #6f5f9a;
+  --tx-ai-soft: #ebe7f2;
+  --tx-on-ai: #ffffff;
+  --tx-go: #4a7f63;
+  --tx-on-go: #ffffff;
+  --tx-node: #ffffff;
+  --tx-node-line: #a3b6be;
 }
 
 .dark {
   color-scheme: dark;
-  --tx-canvas: #182936;
-  --tx-canvas-grid: #506574;
-  --tx-sidebar: #243b49;
+  --tx-canvas: #0f1a22;
+  --tx-canvas-grid: #2c404d;
+  --tx-sidebar: #172833;
   --tx-sidebar-ink: #a8bac2;
-  --tx-topbar: #203441;
-  --tx-surface: #243b49;
-  --tx-paper: #30495a;
-  --tx-raised: #30495a;
-  --tx-line: #3a5463;
-  --tx-line-strong: #526b79;
-  --tx-ink: #e8eff1;
-  --tx-ink-2: #a8bac2;
-  --tx-ink-3: #82949e;
-  --tx-dot: #506574;
+  --tx-topbar: #13212b;
+  --tx-surface: #1f3442;
+  --tx-paper: #2a4253;
+  --tx-raised: #2a4253;
+  --tx-line: #2d4555;
+  --tx-line-strong: #4a6575;
+  --tx-ink: #eef4f6;
+  --tx-ink-2: #b0c1c9;
+  --tx-ink-3: #8b9da7;
+  --tx-dot: #2c404d;
 
   --tx-brand: #a9c4d0;
-  --tx-accent: #8199a6;
+  --tx-accent: #7fb2cf;
   --tx-steel: #829eac;
-  --tx-accent-soft: #405f73;
-  --tx-on-accent: #182936;
+  --tx-accent-soft: #26475a;
+  --tx-on-accent: #0f1a22;
 
   --tx-ok: #8db5a0;
   --tx-warn: #d0b477;
@@ -131,13 +149,21 @@
   --tx-lock: #d0b477;
   --tx-lock-soft: #3d3d33;
 
-  --tx-cat-source: #8db5a0;
-  --tx-cat-clean: #a9c4d0;
-  --tx-cat-transform: #a3b0c6;
-  --tx-cat-aggregate: #b5abc3;
-  --tx-cat-visualize: #d0b477;
-  --tx-cat-ml: #d18f91;
-  --tx-cat-code: #a8bac2;
+  --tx-cat-source: #86b59c;
+  --tx-cat-clean: #86b3c3;
+  --tx-cat-transform: #98a7cf;
+  --tx-cat-aggregate: #cda27f;
+  --tx-cat-visualize: #c9b47c;
+  --tx-cat-ml: #cc9497;
+  --tx-cat-code: #a5b3bd;
+
+  --tx-ai: #a99ccc;
+  --tx-ai-soft: #342f4a;
+  --tx-on-ai: #17142a;
+  --tx-go: #79ad91;
+  --tx-on-go: #10241a;
+  --tx-node: #213a4a;
+  --tx-node-line: #557282;
 }
 
 :root {

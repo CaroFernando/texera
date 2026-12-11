@@ -34,10 +34,10 @@ export function AgentBadge({ x, y, fading }: { x: number; y: number; fading: boo
       )}
       style={{ transform: `translate(${x - 20}px, ${y - 34}px)` }}
     >
-      <span className="grid size-5 place-items-center rounded-full bg-agent text-on-accent shadow-sm">
+      <span className="grid size-5 place-items-center rounded-full bg-ai text-on-ai shadow-sm">
         <Sparkles size={11} aria-hidden="true" />
       </span>
-      <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-agent shadow-sm ring-1 ring-line">
+      <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-ai shadow-sm ring-1 ring-ai/40">
         Texera
       </span>
     </div>
