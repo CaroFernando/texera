@@ -28,6 +28,7 @@ export function makeChat(overrides: Partial<Chat> & { id: string }): Chat {
     title: "general",
     visibility: "group",
     ownerUid: null,
+    autoTitle: false,
     archived: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     lastMessageAt: null,

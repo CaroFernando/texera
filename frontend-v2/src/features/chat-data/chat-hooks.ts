@@ -16,6 +16,9 @@ import {
   postMessage,
   shareMessage,
   toggleReaction,
+  updateChat,
+  type ChatPatch,
+  type OpenPrivateChatOptions,
 } from "@/lib/api/chat";
 import { queryKeys } from "@/lib/query";
 import { useSession } from "@/lib/session";
@@ -47,11 +50,28 @@ export function useCreateChat(wid: number) {
   });
 }
 
-/** The caller's private chat with the agent on `wid`, created on first use. Upserts it into the chat list. */
+/**
+ * A private chat with the agent on `wid`: the caller's latest one (created on first use), or a brand-new one with
+ * `{ new: true }`. Upserts it into the chat list.
+ */
 export function useOpenPrivateChat(wid: number) {
   const queryClient = useQueryClient();
-  return useMutation<Chat, Error, void>({
-    mutationFn: () => openPrivateChat(wid),
+  return useMutation<Chat, Error, OpenPrivateChatOptions | void>({
+    mutationFn: opts => openPrivateChat(wid, opts ?? {}),
+    onSuccess: chat => upsertChat(queryClient, chat),
+  });
+}
+
+export interface UpdateChatInput {
+  chatId: string;
+  patch: ChatPatch;
+}
+
+/** Renames and/or archives a chat (owner of a private chat). Upserts the server copy into the chat list. */
+export function useUpdateChat() {
+  const queryClient = useQueryClient();
+  return useMutation<Chat, Error, UpdateChatInput>({
+    mutationFn: ({ chatId, patch }) => updateChat(chatId, patch),
     onSuccess: chat => upsertChat(queryClient, chat),
   });
 }
@@ -76,6 +96,14 @@ export function useShareMessage() {
 /** The caller's private chat among a workflow's chats, if it exists. */
 export function privateChatOf(chats: readonly Chat[] | undefined, uid: number): Chat | undefined {
   return chats?.find(c => c.visibility === "private" && c.ownerUid === uid);
+}
+
+/** All private chats of `uid` on a workflow, archived ones included; newest activity first (last message, else created). */
+export function privateChatsOf(chats: readonly Chat[] | undefined, uid: number): Chat[] {
+  const activity = (c: Chat) => Date.parse(c.lastMessageAt ?? c.createdAt);
+  return (chats ?? [])
+    .filter(c => c.visibility === "private" && c.ownerUid === uid)
+    .sort((a, b) => activity(b) - activity(a));
 }
 
 /** The group chats of a workflow (everything that is not a private chat). */

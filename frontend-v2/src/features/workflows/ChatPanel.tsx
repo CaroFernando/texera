@@ -72,10 +72,12 @@ export interface ChatPanelProps {
   renderRun?: (runId: string) => ReactNode;
   /** The sender's selected computing unit; sent with messages so agent runs use it. */
   cuid?: number | null;
-  /** The caller's own private chat with the agent, if it exists (spec 11). */
-  privateChat: Chat | null;
-  /** "You + Texera" picked: open (create on first use) the private chat. */
-  onOpenPrivate(): void;
+  /** The caller's own private chats with the agent (archived included), newest activity first. */
+  privateChats: Chat[];
+  /** Start a new private chat with the agent. */
+  onNewPrivate(): void;
+  onRenameChat(chatId: string, title: string): void;
+  onArchiveChat(chatId: string, archived: boolean): void;
   /** Where "Share to #…" posts from a private chat (the first group chat). */
   shareTarget: Chat | null;
   /** Scroll to and flash this message (a suggestion clicked on the canvas). */
@@ -111,8 +113,10 @@ export function ChatPanel(props: ChatPanelProps) {
       chats={chats}
       currentChatId={activeChatId}
       onSelectChat={onSelectChat}
-      privateChat={props.privateChat}
-      onOpenPrivate={props.onOpenPrivate}
+      privateChats={props.privateChats}
+      onNewPrivate={props.onNewPrivate}
+      onRenameChat={props.onRenameChat}
+      onArchiveChat={props.onArchiveChat}
       scheduled={
         <ScheduledFollowUps
           followUps={pendingFollowUps(followUps.data ?? [])}
@@ -223,6 +227,8 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode; renderFo
   const { actions, error, clearError } = useMessageActions();
   const mentionable = useMemo(() => props.members.filter(m => m.uid !== meUid), [props.members, meUid]);
   const isPrivate = props.chats.find(c => c.id === activeChatId)?.visibility === "private";
+  // An archived chat is read-only until it is unarchived (the server refuses new messages with 409).
+  const archived = props.chats.find(c => c.id === activeChatId)?.archived === true;
   const share = useShareMessage();
   const [sharedIds, setSharedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [shareError, setShareError] = useState<string | null>(null);
@@ -295,9 +301,21 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode; renderFo
       typing={<TypingIndicator names={typingNames(props.typing, activeChatId, null)} />}
       composer={
         <>
+          {archived && (
+            <div className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2">
+              <span className="flex-1">This chat is archived. Unarchive it to continue.</span>
+              <button
+                type="button"
+                className="cursor-pointer rounded-md px-2 py-1 font-medium text-agent hover:bg-agent/10"
+                onClick={() => props.onArchiveChat(activeChatId, false)}
+              >
+                Unarchive
+              </button>
+            </div>
+          )}
           <SuggestedPrompts
             selectionLabel={props.selection.length === 1 ? props.selection[0].label : undefined}
-            disabled={send.isPending}
+            disabled={send.isPending || archived}
             onAsk={text => {
               void send
                 .mutateAsync({
@@ -314,6 +332,7 @@ function ChannelPane(props: ChatPanelProps & { header: React.ReactNode; renderFo
             }}
           />
           <Composer
+            disabled={archived}
             onUploadImage={upload}
             members={isPrivate ? [] : mentionable}
             agents={isPrivate ? [] : AGENTS}
@@ -344,6 +363,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string; renderFollowUp:
   const thread = useThread(openedId);
   const rootId = thread.data?.root.id ?? openedId;
   const isPrivate = props.chats.find(c => c.id === props.activeChatId)?.visibility === "private";
+  const archived = props.chats.find(c => c.id === props.activeChatId)?.archived === true;
   const send = useSendMessage(props.activeChatId);
   const upload = useImageUpload(props.activeChatId);
   const { actions, error, clearError } = useMessageActions();
@@ -378,6 +398,7 @@ function ThreadPane(props: ChatPanelProps & { chatTitle: string; renderFollowUp:
           {...actions}
           composer={
             <Composer
+              disabled={archived}
               onUploadImage={upload}
               members={isPrivate ? [] : mentionable}
               agents={isPrivate ? [] : AGENTS}

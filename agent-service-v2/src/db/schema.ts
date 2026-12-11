@@ -117,8 +117,10 @@ export const chat = v2Schema.table("chat", {
   visibility: text("visibility").notNull().default("group"),
   /** The one human member of a private chat. */
   ownerUid: integer("owner_uid"),
-  /** "<wid>:<ownerUid>" for private chats (one per user per workflow); null for group chats. */
-  privateKey: text("private_key").unique("chat_private_key_key"),
+  /** "<wid>:<ownerUid>" for private chats (several per user per workflow); null for group chats. */
+  privateKey: text("private_key"),
+  /** Private chats: the title is still the placeholder; the agent names the chat after its first reply. */
+  autoTitle: boolean("auto_title").notNull().default(false),
 });
 
 /** N:N chat ↔ workflow (spec 03); v0 keeps exactly one row per chat. */

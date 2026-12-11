@@ -79,31 +79,60 @@ describe("chats", () => {
 });
 
 describe("private chats", () => {
-  it("creates one private chat per user per workflow, titled You + Texera, and returns it again", async () => {
+  it("creates a private chat titled New chat with autoTitle set, one per call", async () => {
     const r = repo();
-    const first = await r.getOrCreatePrivateChat(7, 1);
-    expect(first).toMatchObject({ wid: 7, title: "You + Texera", visibility: "private", ownerUid: 1 });
-    const again = await r.getOrCreatePrivateChat(7, 1);
-    expect(again.id).toBe(first.id);
-    expect((await r.getOrCreatePrivateChat(7, 2)).id).not.toBe(first.id);
-    expect((await r.getOrCreatePrivateChat(8, 1)).id).not.toBe(first.id);
+    const first = await r.createPrivateChat(7, 1);
+    expect(first).toMatchObject({ wid: 7, title: "New chat", visibility: "private", ownerUid: 1, autoTitle: true });
+    const second = await r.createPrivateChat(7, 1);
+    expect(second.id).not.toBe(first.id);
+    expect((await r.listChats(7, 1)).filter(c => c.visibility === "private")).toHaveLength(2);
   });
 
-  it("returns the same private chat for concurrent first calls", async () => {
+  it("returns the latest private chat by last message time, then by creation, skipping archived ones", async () => {
     const r = repo();
-    const rows = await Promise.all([1, 2, 3, 4].map(() => r.getOrCreatePrivateChat(7, 1)));
-    expect(new Set(rows.map(row => row.id)).size).toBe(1);
+    const a = await r.createPrivateChat(7, 1);
+    const b = await r.createPrivateChat(7, 1);
+    // No messages yet: the newer creation wins.
+    expect((await r.latestPrivateChat(7, 1))?.id).toBe(b.id);
+    // A message in the older chat makes it the most recently active one.
+    await r.insertMessage(msg(a.id, { authorKind: "user", authorUid: 1 }));
+    expect((await r.latestPrivateChat(7, 1))?.id).toBe(a.id);
+    // Archived chats are skipped.
+    await r.updateChat(a.id, { archivedAt: new Date() });
+    expect((await r.latestPrivateChat(7, 1))?.id).toBe(b.id);
+    await r.updateChat(b.id, { archivedAt: new Date() });
+    expect(await r.latestPrivateChat(7, 1)).toBeNull();
+  });
+
+  it("openOrCreatePrivateChat creates one chat for concurrent first opens, and reuses the latest one after", async () => {
+    const r = repo();
+    const opened = await Promise.all([1, 2, 3, 4].map(() => r.openOrCreatePrivateChat(7, 1)));
+    expect(new Set(opened.map(c => c.id)).size).toBe(1);
     expect((await r.listChats(7, 1)).filter(c => c.visibility === "private")).toHaveLength(1);
+    // A newer chat with activity becomes the one the default open returns.
+    const newer = await r.createPrivateChat(7, 1);
+    await r.insertMessage(msg(newer.id, { authorKind: "user", authorUid: 1 }));
+    expect((await r.openOrCreatePrivateChat(7, 1)).id).toBe(newer.id);
   });
 
-  it("lists a workflow's group chats and only the caller's own private chat", async () => {
+  it("never returns another user's or another workflow's private chat", async () => {
+    const r = repo();
+    await r.createPrivateChat(7, 2);
+    await r.createPrivateChat(8, 1);
+    expect(await r.latestPrivateChat(7, 1)).toBeNull();
+    expect(await r.latestPrivateChat(7, 3)).toBeNull();
+  });
+
+  it("lists group chats and all of the caller's private chats (archived included), and none of others'", async () => {
     const r = repo();
     const general = await r.createChat(7, "general", 1);
-    const mine = await r.getOrCreatePrivateChat(7, 1);
-    const theirs = await r.getOrCreatePrivateChat(7, 2);
-    const otherWorkflow = await r.getOrCreatePrivateChat(8, 1);
+    const mine = await r.createPrivateChat(7, 1);
+    const archived = await r.createPrivateChat(7, 1);
+    await r.updateChat(archived.id, { archivedAt: new Date() });
+    const theirs = await r.createPrivateChat(7, 2);
+    const otherWorkflow = await r.createPrivateChat(8, 1);
     const forAlice = (await r.listChats(7, 1)).map(c => c.id);
-    expect(forAlice).toEqual([general.id, mine.id]);
+    expect(forAlice).toEqual([general.id, mine.id, archived.id]);
     expect(forAlice).not.toContain(theirs.id);
     expect(forAlice).not.toContain(otherWorkflow.id);
     expect((await r.listChats(7, 3)).map(c => c.id)).toEqual([general.id]);
@@ -111,23 +140,49 @@ describe("private chats", () => {
 
   it("does not count a private chat as a group chat for the title rules", async () => {
     const r = repo();
-    await r.getOrCreatePrivateChat(7, 1);
+    await r.createPrivateChat(7, 1);
     // The private chat's title is not reserved: a group chat may take it, and then only group titles clash.
-    await expect(r.createChat(7, "you + texera", 1)).resolves.toMatchObject({ visibility: "group" });
-    await expect(r.createChat(7, "YOU + TEXERA", 2)).rejects.toBeInstanceOf(ChatConflict);
+    await expect(r.createChat(7, "new chat", 1)).resolves.toMatchObject({ visibility: "group" });
+    await expect(r.createChat(7, "NEW CHAT", 2)).rejects.toBeInstanceOf(ChatConflict);
   });
 
-  it("does not let a group chat's rename clash with a private chat title", async () => {
+  it("does not let a group rename clash with a private chat title, and does not check private renames", async () => {
     const r = repo();
     const group = await r.createChat(7, "general", 1);
-    await r.getOrCreatePrivateChat(7, 1);
-    await expect(r.updateChat(group.id, { title: "You + Texera" })).resolves.toMatchObject({ title: "You + Texera" });
+    const mine = await r.createPrivateChat(7, 1);
+    await r.createChat(7, "taken", 1);
+    await expect(r.updateChat(group.id, { title: "New chat" })).resolves.toMatchObject({ title: "New chat" });
+    await expect(r.updateChat(mine.id, { title: "taken" })).resolves.toMatchObject({ title: "taken" });
   });
 
-  it("keeps a private chat's title and owner through reads", async () => {
+  it("keeps a private chat's owner and autoTitle through reads", async () => {
     const r = repo();
-    const mine = await r.getOrCreatePrivateChat(7, 1);
-    expect(await r.getChat(mine.id)).toMatchObject({ visibility: "private", ownerUid: 1, title: "You + Texera" });
+    const mine = await r.createPrivateChat(7, 1);
+    expect(await r.getChat(mine.id)).toMatchObject({
+      visibility: "private",
+      ownerUid: 1,
+      title: "New chat",
+      autoTitle: true,
+    });
+  });
+
+  it("sets the title with setAutoTitleIfPending only while autoTitle is still true", async () => {
+    const r = repo();
+    const mine = await r.createPrivateChat(7, 1);
+    expect(await r.setAutoTitleIfPending(mine.id, "Filter setup")).toMatchObject({
+      title: "Filter setup",
+      autoTitle: false,
+    });
+    // Already named: a second conditional write does nothing.
+    expect(await r.setAutoTitleIfPending(mine.id, "Other")).toBeNull();
+    expect((await r.getChat(mine.id))?.title).toBe("Filter setup");
+
+    // An owner's rename clears autoTitle, so the model's title is not applied afterwards.
+    const renamed = await r.createPrivateChat(7, 1);
+    await r.updateChat(renamed.id, { title: "My pick", autoTitle: false });
+    expect(await r.setAutoTitleIfPending(renamed.id, "Model title")).toBeNull();
+    expect((await r.getChat(renamed.id))?.title).toBe("My pick");
+    expect(await r.setAutoTitleIfPending("missing-chat", "x")).toBeNull();
   });
 });
 

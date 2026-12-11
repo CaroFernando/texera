@@ -1,4 +1,5 @@
 import {
+  AUTO_TITLE_MAX,
   chatTopic,
   workflowTopic,
   type AgentMeta,
@@ -69,6 +70,16 @@ export interface AgentChatPort {
   updateReply(messageId: string, patch: { parts?: Part[]; agentMeta: AgentMeta }): Promise<Message>;
   /** Streamed text of an agent reply; clients append it to the message text. */
   publishDelta(chatId: string, messageId: string, textDelta: string): void;
+  /**
+   * The chat, for the runner: private chats still waiting for a title have autoTitle true. Null when unknown.
+   */
+  chatInfo(chatId: string): Promise<{ visibility: "group" | "private"; autoTitle: boolean; title: string } | null>;
+  /**
+   * Names a private chat after the agent's first reply. Only applies while autoTitle is still true (the owner may have
+   * renamed it meanwhile); trims and caps the title at AUTO_TITLE_MAX; clears autoTitle; publishes chat.updated on
+   * chat:<id>. Returns whether it applied.
+   */
+  applyAutoTitle(chatId: string, title: string): Promise<boolean>;
 }
 
 export interface ChatServiceDeps {
@@ -101,6 +112,10 @@ export interface ChatService {
   checkWorkflow(user: SessionUser, token: string, wid: number): Promise<void>;
   listChats(user: SessionUser, token: string, wid: number): Promise<Chat[]>;
   createChat(user: SessionUser, token: string, wid: number, title: string): Promise<Chat>;
+  /**
+   * Renames or archives a chat. Group chats need write access to the workflow. The owner of a private chat may rename
+   * it (which clears autoTitle) and archive it, even on a read-only workflow.
+   */
   updateChat(
     user: SessionUser,
     token: string,
@@ -116,8 +131,11 @@ export interface ChatService {
   listComments(user: SessionUser, token: string, chatId: string): Promise<Message[]>;
   /** Stops an agent turn. Throws 404 for unknown turns and 409 for finished ones. */
   cancelTurn(user: SessionUser, token: string, turnId: string): Promise<"cancelled">;
-  /** The caller's private chat with the agent on `wid`, created on first use (spec 11). */
-  openPrivateChat(user: SessionUser, token: string, wid: number): Promise<Chat>;
+  /**
+   * The caller's private chat with the agent on `wid` (spec 11). `new: true` always starts another one. By default the
+   * most recently active non-archived private chat is returned, and one is created when there is none.
+   */
+  openPrivateChat(user: SessionUser, token: string, wid: number, opts?: { new?: boolean }): Promise<Chat>;
   /**
    * Shares a finished agent reply from the caller's private chat into a group chat of the same workflow, as a system
    * message (spec 11). Returns the new message.
@@ -142,6 +160,29 @@ export interface ChatService {
     token: string,
     chatId: string,
   ): Promise<{ id: string; wid: number; archived: boolean; visibility: "group" | "private" }>;
+}
+
+const TITLE_QUOTES = /^["'`“”‘’«»]+|["'`“”‘’«»]+$/g;
+const TITLE_TRAILING_PUNCTUATION = /[.!?;:,…\-–—]+$/;
+
+/**
+ * Turns the model's suggested title into a chat title: one line, no surrounding quotes, no trailing punctuation, at
+ * most AUTO_TITLE_MAX characters (cut with an ellipsis). Empty when nothing usable is left.
+ */
+export function cleanAutoTitle(raw: string): string {
+  let title = raw.replace(/\s+/g, " ").trim();
+  let previous: string;
+  do {
+    previous = title;
+    title = title.replace(TITLE_QUOTES, "").replace(TITLE_TRAILING_PUNCTUATION, "").trim();
+  } while (title !== previous);
+  const chars = Array.from(title);
+  if (chars.length > AUTO_TITLE_MAX)
+    title = `${chars
+      .slice(0, AUTO_TITLE_MAX - 1)
+      .join("")
+      .trimEnd()}…`;
+  return title;
 }
 
 export function authorDto(row: MessageRow): MessageAuthor {
@@ -239,14 +280,15 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       lastMessageAt: last?.toISOString() ?? null,
       visibility: row.visibility,
       ownerUid: row.ownerUid,
+      autoTitle: row.autoTitle,
     };
   }
 
   async function publishChat(type: "chat.created" | "chat.updated", row: ChatRow) {
-    // Private chats are never announced on the workflow topic: only their owner may hear of them.
-    if (row.visibility === "private") return;
     const last = await repo.lastMessageAt(row.id);
-    publish(workflowTopic(row.wid), { type, topic: workflowTopic(row.wid), chat: chatFrameDto(row, last) });
+    // Private chats are never announced on the workflow topic: only their owner may hear of them, on chat:<id>.
+    const topic = row.visibility === "private" ? chatTopic(row.id) : workflowTopic(row.wid);
+    publish(topic, { type, topic, chat: chatFrameDto(row, last) });
   }
 
   /** Sends the root's new reply stats to the channel after a reply is posted, edited or deleted. */
@@ -320,6 +362,20 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     publishDelta(chatId, messageId, textDelta) {
       publish(chatTopic(chatId), { type: "message.delta", topic: chatTopic(chatId), chatId, messageId, textDelta });
     },
+
+    async chatInfo(chatId) {
+      const chat = await repo.getChat(chatId);
+      return chat ? { visibility: chat.visibility, autoTitle: chat.autoTitle, title: chat.title } : null;
+    },
+
+    async applyAutoTitle(chatId, title) {
+      const cleaned = cleanAutoTitle(title);
+      if (cleaned === "") return false;
+      const row = await repo.setAutoTitleIfPending(chatId, cleaned);
+      if (!row) return false;
+      await publishChat("chat.updated", row);
+      return true;
+    },
   };
 
   function assertAuthor(user: SessionUser, msg: MessageRow) {
@@ -350,9 +406,11 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       return Promise.all(rows.map(row => chatDto(row, user.uid)));
     },
 
-    async openPrivateChat(user, token, wid) {
+    async openPrivateChat(user, token, wid, opts = {}) {
       await access.check(user, token, wid);
-      const row = await repo.getOrCreatePrivateChat(wid, user.uid);
+      const row = opts.new
+        ? await repo.createPrivateChat(wid, user.uid)
+        : await repo.openOrCreatePrivateChat(wid, user.uid);
       return chatDto(row, user.uid);
     },
 
@@ -371,16 +429,18 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
     async updateChat(user, token, chatId, patch) {
       const { chat, readonly } = await loadChatFor(user, token, chatId);
-      if (chat.visibility === "private") {
-        throw new ServiceError(403, "forbidden", "Private chats cannot be renamed or archived");
+      // Renaming and archiving a group chat change it for everyone, so they need write access to the workflow.
+      // A private chat only changes for its owner (loadChatFor already gave 404 to anyone else), so read-only is fine.
+      if (chat.visibility === "group" && readonly) {
+        throw new ServiceError(403, "forbidden", "Renaming or archiving a chat needs write access");
       }
-      // Renaming and archiving change the chat for everyone, so they need write access to the workflow.
-      if (readonly) throw new ServiceError(403, "forbidden", "Renaming or archiving a chat needs write access");
       let row: ChatRow;
       try {
         row = await repo.updateChat(chatId, {
           title: patch.title,
           archivedAt: patch.archived === undefined ? undefined : patch.archived ? now() : null,
+          // An owner's rename settles the title: Texera no longer replaces it after the first reply.
+          autoTitle: patch.title === undefined ? undefined : false,
         });
       } catch (err) {
         if (err instanceof ChatConflict) throw new ServiceError(409, "conflict", err.message);

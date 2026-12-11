@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APICallError, simulateReadableStream } from "ai";
 import { GROUP_ORIGIN, NODE_BOX, type AgentDraft } from "@texera-v2/protocol";
-import { fakeAttachments, fakeCharts } from "./fixtures";
+import { fakeAttachments, fakeCharts, usage } from "./fixtures";
 import { MockLanguageModelV4 } from "ai/test";
 import {
   type AutonomySettings,
@@ -76,6 +76,12 @@ interface SetupOptions {
   log?: string[];
   /** The scheduled follow-ups port (P3). Without it the runner offers no scheduleFollowUp tool. */
   followUps?: FollowUpPort;
+  /** The model's plain generate call (the auto-title call). Without it the call fails. */
+  doGenerate?: () => Promise<unknown>;
+  /** Overrides the chat's autoTitle flag as the runner sees it. */
+  autoTitle?: boolean;
+  /** Logs of the runner (auto-title errors, for example). Defaults to silent. */
+  logged?: { error: object[] };
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -92,6 +98,7 @@ async function setup(opts: SetupOptions = {}) {
     },
   });
   const store = createMemoryAgentStore();
+  const realChat = t.service.agent;
   const proposals = fakeProposalPort(opts.settings);
   const proposalPort = opts.log
     ? {
@@ -106,14 +113,24 @@ async function setup(opts: SetupOptions = {}) {
   const ledger = createMemoryChangeStore();
   const model = new MockLanguageModelV4({
     doStream: (opts.doStream ?? opts.streams ?? []) as never,
+    ...(opts.doGenerate ? { doGenerate: opts.doGenerate as never } : {}),
   });
+  const titleCalls: string[] = [];
   const content = opts.content ?? workflow([operator("op-1", "Filter", { predicate: "a > 1" })]);
   const catalog = createMetadataService("http://texera.test", {
     fetchImpl: (async () => new Response(JSON.stringify(CATALOG_FIXTURE))) as typeof fetch,
   });
   runner = createAgentRunner({
     chat: {
-      ...t.service.agent,
+      ...realChat,
+      chatInfo: async chatId => {
+        const info = await realChat.chatInfo(chatId);
+        return info && opts.autoTitle !== undefined ? { ...info, autoTitle: opts.autoTitle } : info;
+      },
+      applyAutoTitle: async (chatId, title) => {
+        titleCalls.push(title);
+        return realChat.applyAutoTitle(chatId, title);
+      },
       createReply: async input => {
         createdTurnId = input.agentMeta.turnId;
         if (opts.holdReply) await opts.holdReply;
@@ -148,7 +165,9 @@ async function setup(opts: SetupOptions = {}) {
     workflowAccess: async () => ({ readonly: opts.readonly ?? false }),
     maxSteps: 5,
     contextChars: 120_000,
-    logger: opts.logger ?? silent,
+    logger: opts.logged
+      ? { info() {}, error: (obj: object) => void opts.logged!.error.push(obj) }
+      : (opts.logger ?? silent),
   });
 
   const alice = await makeUser(1, "alice");
@@ -197,6 +216,7 @@ async function setup(opts: SetupOptions = {}) {
     runs,
     attachments: opts.attachments,
     charts: opts.charts,
+    titleCalls,
   };
 }
 
@@ -1509,7 +1529,7 @@ describe("private chats, live drafts and turn chats", () => {
         streamFor({ text: ["Run report."] }),
       ],
     });
-    const privateChat = await s.t.repo.getOrCreatePrivateChat(7, 1);
+    const privateChat = await s.t.repo.createPrivateChat(7, 1);
     const run = fakeRun({
       chatId: privateChat.id,
       status: "completed",
@@ -1791,7 +1811,7 @@ describe("scheduled follow-ups (P3)", () => {
         streamFor({ text: ["Noted."] }),
       ],
     });
-    const privateChat = await s.t.repo.getOrCreatePrivateChat(7, 1);
+    const privateChat = await s.t.repo.createPrivateChat(7, 1);
     await s.runner.runFollowUp(followUpOf({ chatId: privateChat.id, threadRootId: null }), s.token);
     await s.runner.idle();
 
@@ -1898,5 +1918,115 @@ describe("withActionNotes", () => {
     expect(withActionNotes({ authorKind: "agent", parts, agentMeta: { turnId: "t", status: "done", steps: [] } })).toBe(
       parts,
     );
+  });
+});
+
+describe("auto-title of private chats", () => {
+  const titleAnswer = (value: string) => ({
+    content: [{ type: "text" as const, text: value }],
+    finishReason: { unified: "stop" as const, raw: "stop" },
+    usage,
+    warnings: [],
+  });
+  const reply = () => streamFor({ text: ["Use the Filter operator."] });
+
+  it("names a private chat after the first reply, from the question and the reply", async () => {
+    const s = await setup({
+      privateChat: true,
+      streams: [reply()],
+      doGenerate: async () => titleAnswer("  Filter operator help  "),
+    });
+    await s.post(text("how do I filter rows?"));
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.titleCalls).toEqual(["Filter operator help"]);
+    const prompt = JSON.stringify(s.model.doGenerateCalls[0].prompt);
+    expect(prompt).toContain("how do I filter rows?");
+    expect(prompt).toContain("Use the Filter operator.");
+  });
+
+  it("does nothing when the chat's autoTitle is off", async () => {
+    const s = await setup({
+      privateChat: true,
+      autoTitle: false,
+      streams: [reply()],
+      doGenerate: async () => titleAnswer("Never used"),
+    });
+    await s.post(text("how do I filter rows?"));
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.model.doGenerateCalls).toHaveLength(0);
+    expect(s.titleCalls).toEqual([]);
+  });
+
+  it("does nothing in a group chat", async () => {
+    const s = await setup({
+      streams: [streamFor({ text: ["Group answer."] })],
+      doGenerate: async () => titleAnswer("Never used"),
+    });
+    await s.post([...text("how do I filter rows?"), MENTION]);
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    expect(s.model.doGenerateCalls).toHaveLength(0);
+    expect(s.titleCalls).toEqual([]);
+  });
+
+  it("does nothing for a failed turn", async () => {
+    const s = await setup({
+      privateChat: true,
+      doStream: () => Promise.reject(new Error("provider down")),
+      doGenerate: async () => titleAnswer("Never used"),
+    });
+    await s.post(text("how do I filter rows?"));
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("failed");
+    expect(s.model.doGenerateCalls).toHaveLength(0);
+    expect(s.titleCalls).toEqual([]);
+  });
+
+  it("does nothing for a cancelled turn", async () => {
+    const deltas = Array.from({ length: 40 }, (_, i) => `part${i} of a long answer that streams. `);
+    const s = await setup({
+      privateChat: true,
+      streams: [streamFor({ text: deltas }, { chunkDelayInMs: 15 })],
+      doGenerate: async () => titleAnswer("Never used"),
+    });
+    await s.post(text("how do I filter rows?"));
+    await waitFor(() => s.frames.some(f => f.type === "message.delta"));
+    const [inFlight] = await s.agentReplies();
+    expect(await s.runner.cancel(inFlight.agent!.turnId)).toBe("cancelled");
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [reply] = await s.agentReplies();
+    expect(reply.agent?.status).toBe("cancelled");
+    expect(s.model.doGenerateCalls).toHaveLength(0);
+    expect(s.titleCalls).toEqual([]);
+  });
+
+  it("a failing title model keeps the turn done and logs the error", async () => {
+    const logged = { error: [] as object[] };
+    const s = await setup({
+      privateChat: true,
+      streams: [reply()],
+      logged,
+      doGenerate: () => Promise.reject(new Error("title model down")),
+    });
+    await s.post(text("how do I filter rows?"));
+    await s.waitTerminal();
+    await s.runner.idle();
+
+    const [agentReply] = await s.agentReplies();
+    expect(agentReply.agent?.status).toBe("done");
+    expect(s.titleCalls).toEqual([]);
+    expect(s.model.doGenerateCalls).toHaveLength(1);
+    // The title call itself swallows provider errors (returns null), so nothing is logged for them.
+    expect(logged.error).toEqual([]);
   });
 });

@@ -50,11 +50,21 @@ export function createChat(wid: number, title: string): Promise<Chat> {
   return apiFetch<Chat>("/api/v2/chats", { method: "POST", body: { wid, title }, schema: ChatSchema });
 }
 
-/** The caller's private chat with the agent on `wid`. The server creates it on first use (200). */
-export function openPrivateChat(wid: number): Promise<Chat> {
-  return apiFetch<Chat>("/api/v2/chats/private", { method: "POST", body: { wid }, schema: ChatSchema });
+export interface OpenPrivateChatOptions {
+  /** true: always start a new private chat. Default: the caller's most recently active non-archived one (created if none). */
+  new?: boolean;
 }
 
+/**
+ * A private chat with the agent on `wid`. Without `new` the server returns the caller's latest non-archived one, creating
+ * it on first use; with `new: true` it always creates one (200 either way).
+ */
+export function openPrivateChat(wid: number, opts: OpenPrivateChatOptions = {}): Promise<Chat> {
+  const body = opts.new ? { wid, new: true } : { wid };
+  return apiFetch<Chat>("/api/v2/chats/private", { method: "POST", body, schema: ChatSchema });
+}
+
+/** Renames and/or archives a chat. The owner of a private chat may do both; a rename clears its autoTitle. */
 export function updateChat(chatId: string, patch: ChatPatch): Promise<Chat> {
   return apiFetch<Chat>(chatPath(chatId), { method: "PATCH", body: patch, schema: ChatSchema });
 }

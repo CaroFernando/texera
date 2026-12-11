@@ -21,6 +21,8 @@ export interface ChatRow {
   visibility: ChatVisibility;
   /** The one human member of a private chat; null for group chats. */
   ownerUid: number | null;
+  /** Private chats only: still the placeholder title; the agent names the chat after its first reply. */
+  autoTitle: boolean;
 }
 
 /** Who shared a reply from a private chat into a group chat (spec 11). */
@@ -94,18 +96,33 @@ export function compareCursor(a: MessageCursor, b: MessageCursor): number {
 }
 
 export interface ChatRepo {
-  /** Group chats of the workflow plus the private chat of `uid` on it (never anyone else's private chat). */
+  /** Group chats of the workflow plus every private chat of `uid` on it, archived ones included (never anyone else's). */
   listChats(wid: number, uid: number): Promise<ChatRow[]>;
   /** Creates a group chat. Throws ChatConflict when a group chat of this workflow has the title. */
   createChat(wid: number, title: string, createdBy: number): Promise<ChatRow>;
+  /** Creates a new private chat of `uid` on the workflow, titled PRIVATE_CHAT_TITLE with autoTitle set. */
+  createPrivateChat(wid: number, uid: number): Promise<ChatRow>;
   /**
-   * The private chat of `uid` on the workflow, created on first use. Race-safe: concurrent calls get the same row
-   * (the unique private key decides).
+   * The most recently active non-archived private chat of `uid` on the workflow: ordered by the last message time,
+   * then by creation time, newest first. Null when there is none.
    */
-  getOrCreatePrivateChat(wid: number, uid: number): Promise<ChatRow>;
+  latestPrivateChat(wid: number, uid: number): Promise<ChatRow | null>;
+  /**
+   * The latest private chat (see latestPrivateChat), or a new one when there is none. Atomic per user and workflow:
+   * concurrent calls get the same chat.
+   */
+  openOrCreatePrivateChat(wid: number, uid: number): Promise<ChatRow>;
   getChat(id: string): Promise<ChatRow | null>;
-  /** Throws ChatConflict on a title clash. `archivedAt: null` un-archives. */
-  updateChat(id: string, patch: { title?: string; archivedAt?: Date | null }): Promise<ChatRow>;
+  /**
+   * Throws ChatConflict on a title clash (group chats only; private chat titles are not checked). `archivedAt: null`
+   * un-archives. `autoTitle: false` clears the placeholder flag.
+   */
+  updateChat(id: string, patch: { title?: string; archivedAt?: Date | null; autoTitle?: boolean }): Promise<ChatRow>;
+  /**
+   * Sets the title and clears autoTitle, only while autoTitle is still true. Returns the updated row, or null when the
+   * chat is unknown or already named.
+   */
+  setAutoTitleIfPending(id: string, title: string): Promise<ChatRow | null>;
   /** Replaces the parts (when given) and the agent metadata of an agent reply. */
   updateAgentMessage(id: string, patch: { parts?: Part[]; agentMeta: AgentMeta }): Promise<MessageRow>;
   /** Idempotent on (chatId, clientMessageId): returns the existing row with created=false. */
@@ -169,6 +186,7 @@ function toChatRow(row: {
   archivedAt: Date | null;
   visibility: string;
   ownerUid: number | null;
+  autoTitle: boolean;
 }): ChatRow {
   return {
     id: row.id,
@@ -178,6 +196,7 @@ function toChatRow(row: {
     archivedAt: row.archivedAt,
     visibility: row.visibility as ChatVisibility,
     ownerUid: row.ownerUid,
+    autoTitle: row.autoTitle,
   };
 }
 
@@ -213,6 +232,7 @@ const chatColumns = {
   archivedAt: chat.archivedAt,
   visibility: chat.visibility,
   ownerUid: chat.ownerUid,
+  autoTitle: chat.autoTitle,
 };
 
 export function createDrizzleChatRepo(db: Db): ChatRepo {
@@ -264,6 +284,62 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
     return row?.n ?? 0;
   }
 
+  /** Time of the newest channel message of a chat (roots and also-to-channel replies). */
+  async function lastChannelAt(chatId: string): Promise<Date | null> {
+    const [row] = await db
+      .select({ createdAt: message.createdAt })
+      .from(message)
+      .where(and(eq(message.chatId, chatId), or(isNull(message.threadRootId), eq(message.alsoToChannel, true))))
+      .orderBy(desc(message.createdAt))
+      .limit(1);
+    return row?.createdAt ?? null;
+  }
+
+  async function insertPrivateChat(tx: Pick<Db, "insert">, wid: number, uid: number): Promise<ChatRow> {
+    const [row] = await tx
+      .insert(chat)
+      .values({
+        title: PRIVATE_CHAT_TITLE,
+        createdBy: uid,
+        visibility: "private",
+        ownerUid: uid,
+        // A lookup key only: it is no longer unique and no query reads it. Owner and workflow are filtered on directly.
+        privateKey: `${wid}:${uid}`,
+        autoTitle: true,
+      })
+      .returning();
+    await tx.insert(chatWorkflow).values({ chatId: row.id, wid });
+    return toChatRow({ ...row, wid });
+  }
+
+  /** The most active non-archived private chat of uid on wid, in one query (newest message first, then newest). */
+  async function queryLatestPrivateChat(ex: Pick<Db, "select">, wid: number, uid: number): Promise<ChatRow | null> {
+    const [row] = await ex
+      .select({ ...chatColumns, lastAt: sql<Date | null>`max(${message.createdAt})` })
+      .from(chat)
+      .innerJoin(chatWorkflow, eq(chatWorkflow.chatId, chat.id))
+      .leftJoin(
+        message,
+        and(eq(message.chatId, chat.id), or(isNull(message.threadRootId), eq(message.alsoToChannel, true))),
+      )
+      .where(
+        and(eq(chatWorkflow.wid, wid), eq(chat.visibility, "private"), eq(chat.ownerUid, uid), isNull(chat.archivedAt)),
+      )
+      .groupBy(
+        chat.id,
+        chatWorkflow.wid,
+        chat.title,
+        chat.createdAt,
+        chat.archivedAt,
+        chat.visibility,
+        chat.ownerUid,
+        chat.autoTitle,
+      )
+      .orderBy(sql`max(${message.createdAt}) desc nulls last`, desc(chat.createdAt))
+      .limit(1);
+    return row ? toChatRow(row) : null;
+  }
+
   return {
     async listChats(wid, uid) {
       const rows = await db
@@ -290,60 +366,54 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
       });
     },
 
-    async getOrCreatePrivateChat(wid, uid) {
-      const privateKey = `${wid}:${uid}`;
-      const findPrivate = async () => {
-        const [row] = await db
-          .select(chatColumns)
-          .from(chat)
-          .innerJoin(chatWorkflow, eq(chatWorkflow.chatId, chat.id))
-          .where(eq(chat.privateKey, privateKey))
-          .limit(1);
-        return row ? toChatRow(row) : null;
-      };
-      const existing = await findPrivate();
-      if (existing) return existing;
-      // The unique private key makes a concurrent second insert a no-op; the re-read then finds the winner's row.
-      const created = await db.transaction(async tx => {
-        const [row] = await tx
-          .insert(chat)
-          .values({
-            title: PRIVATE_CHAT_TITLE,
-            createdBy: uid,
-            visibility: "private",
-            ownerUid: uid,
-            privateKey,
-          })
-          .onConflictDoNothing({ target: chat.privateKey })
-          .returning();
-        if (!row) return null;
-        await tx.insert(chatWorkflow).values({ chatId: row.id, wid });
-        return toChatRow({ ...row, wid });
+    async createPrivateChat(wid, uid) {
+      return db.transaction(tx => insertPrivateChat(tx, wid, uid));
+    },
+
+    async latestPrivateChat(wid, uid) {
+      return queryLatestPrivateChat(db, wid, uid);
+    },
+
+    async openOrCreatePrivateChat(wid, uid) {
+      return db.transaction(async tx => {
+        // Concurrent default opens of the same user on the same workflow (double click, two tabs) queue on this lock,
+        // so the later one finds the chat the earlier one created.
+        await tx.execute(sql`select pg_advisory_xact_lock(${wid}::int, hashtext(${`private-chat:${uid}`}))`);
+        return (await queryLatestPrivateChat(tx, wid, uid)) ?? insertPrivateChat(tx, wid, uid);
       });
-      if (created) return created;
-      const won = await findPrivate();
-      if (!won) throw new Error(`private chat ${privateKey} missing after a conflicting insert`);
-      return won;
     },
 
     getChat,
 
     async updateChat(id, patch) {
-      return db.transaction(async tx => {
+      await db.transaction(async tx => {
         const current = await getChat(id);
         if (!current) throw new Error(`chat ${id} not found`);
-        if (patch.title !== undefined) {
+        // Titles are unique among group chats only, so a private chat's title is not checked.
+        if (patch.title !== undefined && current.visibility === "group") {
           await lockWorkflow(tx, current.wid);
           if (await findByTitle(tx, current.wid, patch.title, id)) throw new ChatConflict();
         }
         const set: Partial<typeof chat.$inferInsert> = {};
         if (patch.title !== undefined) set.title = patch.title;
         if (patch.archivedAt !== undefined) set.archivedAt = patch.archivedAt;
+        if (patch.autoTitle !== undefined) set.autoTitle = patch.autoTitle;
         if (Object.keys(set).length > 0) await tx.update(chat).set(set).where(eq(chat.id, id));
-        const updated = await getChat(id);
-        if (!updated) throw new Error(`chat ${id} not found`);
-        return updated;
       });
+      // Read after the commit: getChat uses its own connection, so inside the transaction it saw the old row.
+      const updated = await getChat(id);
+      if (!updated) throw new Error(`chat ${id} not found`);
+      return updated;
+    },
+
+    async setAutoTitleIfPending(id, title) {
+      const updated = await db
+        .update(chat)
+        .set({ title, autoTitle: false })
+        .where(and(eq(chat.id, id), eq(chat.autoTitle, true)))
+        .returning({ id: chat.id });
+      if (updated.length === 0) return null;
+      return getChat(id);
     },
 
     async insertMessage(input) {
@@ -514,15 +584,7 @@ export function createDrizzleChatRepo(db: Db): ChatRepo {
       return countUnread(chatId, uid, member?.lastReadAt ?? null);
     },
 
-    async lastMessageAt(chatId) {
-      const [row] = await db
-        .select({ createdAt: message.createdAt })
-        .from(message)
-        .where(and(eq(message.chatId, chatId), or(isNull(message.threadRootId), eq(message.alsoToChannel, true))))
-        .orderBy(desc(message.createdAt))
-        .limit(1);
-      return row?.createdAt ?? null;
-    },
+    lastMessageAt: lastChannelAt,
   };
 }
 
@@ -548,6 +610,37 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
     return crypto.randomUUID();
   }
 
+  function insertPrivate(wid: number, uid: number) {
+    const row = {
+      id: nextId(),
+      wid,
+      title: PRIVATE_CHAT_TITLE,
+      createdAt: clock(),
+      archivedAt: null,
+      createdBy: uid,
+      visibility: "private" as const,
+      ownerUid: uid,
+      privateKey: `${wid}:${uid}`,
+      autoTitle: true,
+    };
+    chats.push(row);
+    return row;
+  }
+
+  /** Newest-activity private chat of uid on wid (ties: newest created); synchronous. */
+  function latestPrivate(wid: number, uid: number): ChatRow | null {
+    const mine = chats
+      .filter(c => c.wid === wid && c.visibility === "private" && c.ownerUid === uid && c.archivedAt === null)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    if (mine.length === 0) return null;
+    const lastOf = (chatId: string) => {
+      const times = messages.filter(m => m.chatId === chatId && isChannel(m)).map(m => m.createdAt.getTime());
+      return times.length > 0 ? Math.max(...times) : -Infinity;
+    };
+    // Strict comparison keeps the first (newest created) of equally active chats.
+    return toChat(mine.reduce((a, b) => (lastOf(b.id) > lastOf(a.id) ? b : a)));
+  }
+
   return {
     async listChats(wid, uid) {
       return chats
@@ -568,28 +661,24 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
         visibility: "group" as const,
         ownerUid: null,
         privateKey: null,
+        autoTitle: false,
       };
       chats.push(row);
       return toChat(row);
     },
 
-    async getOrCreatePrivateChat(wid, uid) {
-      const privateKey = `${wid}:${uid}`;
-      const existing = chats.find(c => c.privateKey === privateKey);
-      if (existing) return toChat(existing);
-      const row = {
-        id: nextId(),
-        wid,
-        title: PRIVATE_CHAT_TITLE,
-        createdAt: clock(),
-        archivedAt: null,
-        createdBy: uid,
-        visibility: "private" as const,
-        ownerUid: uid,
-        privateKey,
-      };
-      chats.push(row);
-      return toChat(row);
+    async createPrivateChat(wid, uid) {
+      return toChat(insertPrivate(wid, uid));
+    },
+
+    async latestPrivateChat(wid, uid) {
+      return latestPrivate(wid, uid);
+    },
+
+    async openOrCreatePrivateChat(wid, uid) {
+      // No await between the read and the insert, so concurrent calls cannot interleave here.
+      const existing = latestPrivate(wid, uid);
+      return existing ?? toChat(insertPrivate(wid, uid));
     },
 
     async getChat(id) {
@@ -600,9 +689,20 @@ export function createMemoryChatRepo(clock: () => Date = () => new Date()): Chat
     async updateChat(id, patch) {
       const row = chats.find(c => c.id === id);
       if (!row) throw new Error(`chat ${id} not found`);
-      if (patch.title !== undefined && groupTitleTaken(row.wid, patch.title, id)) throw new ChatConflict();
+      if (patch.title !== undefined && row.visibility === "group" && groupTitleTaken(row.wid, patch.title, id)) {
+        throw new ChatConflict();
+      }
       if (patch.title !== undefined) row.title = patch.title;
       if (patch.archivedAt !== undefined) row.archivedAt = patch.archivedAt;
+      if (patch.autoTitle !== undefined) row.autoTitle = patch.autoTitle;
+      return toChat(row);
+    },
+
+    async setAutoTitleIfPending(id, title) {
+      const row = chats.find(c => c.id === id);
+      if (!row || !row.autoTitle) return null;
+      row.title = title;
+      row.autoTitle = false;
       return toChat(row);
     },
 

@@ -34,7 +34,8 @@ import { nextDropPosition, remoteCursorsOf, remoteSelectionsOf } from "./presenc
 import { colorFor } from "@/components/ui/avatar-utils";
 import {
   groupChats,
-  privateChatOf,
+  privateChatsOf,
+  useUpdateChat,
   useChatEvents,
   useChats,
   useComments,
@@ -115,13 +116,22 @@ export function WorkflowEditor({ wid }: { wid: number }) {
   // ---- chat ----
   const chats = useChats(wid);
   const teamChats = useMemo(() => groupChats(chats.data ?? []), [chats.data]);
-  const privateChat = (user && chats.data && privateChatOf(chats.data, user.uid)) || null;
+  const privateChats = useMemo(
+    () => (user && chats.data ? privateChatsOf(chats.data, user.uid) : []),
+    [chats.data, user],
+  );
   // Team chat for comments and "Share to #…": the first one that is not archived.
   const generalChat = teamChats.find(c => !c.archived) ?? teamChats[0] ?? null;
   const activeChatId =
     (chosenChatId && chats.data?.some(c => c.id === chosenChatId) ? chosenChatId : null) ?? generalChat?.id ?? null;
-  const activeIsPrivate = !!privateChat && activeChatId === privateChat.id;
+  const activeIsPrivate = privateChats.some(c => c.id === activeChatId);
   const openPrivate = useOpenPrivateChat(wid);
+  const updateChat = useUpdateChat();
+  const showChat = (id: string) => {
+    setChosenChatId(id);
+    setThreadRootId(null);
+    setDraftComment(null);
+  };
   const chatIds = useMemo(() => (chats.data ?? []).map(c => c.id), [chats.data]);
   const events = useChatEvents({ wid, chatIds, activeChatId });
   const members = useMembers(wid);
@@ -364,15 +374,22 @@ export function WorkflowEditor({ wid }: { wid: number }) {
             }}
             typing={events.typing}
             sendTyping={events.sendTyping}
-            privateChat={privateChat}
-            onOpenPrivate={() =>
-              openPrivate.mutate(undefined, {
-                onSuccess: c => {
-                  setChosenChatId(c.id);
-                  setThreadRootId(null);
-                  setDraftComment(null);
+            privateChats={privateChats}
+            onNewPrivate={() => openPrivate.mutate({ new: true }, { onSuccess: c => showChat(c.id) })}
+            onRenameChat={(chatId, title) => updateChat.mutate({ chatId, patch: { title } })}
+            onArchiveChat={(chatId, archived) =>
+              updateChat.mutate(
+                { chatId, patch: { archived } },
+                // Archiving the open chat moves you back to the team chat.
+                {
+                  onSuccess: () => {
+                    if (!archived || chatId !== activeChatId) return;
+                    // Move to the team chat, else to another open private chat; with neither, stay (read-only view).
+                    const next = generalChat ?? privateChats.find(c => c.id !== chatId && !c.archived);
+                    if (next) showChat(next.id);
+                  },
                 },
-              })
+              )
             }
             shareTarget={generalChat && !generalChat.archived ? generalChat : null}
             focusMessageId={focusMessageId}

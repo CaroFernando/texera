@@ -229,6 +229,29 @@ describe("private chats and sharing", () => {
     expect(chat).toMatchObject({ id: "p1", visibility: "private", ownerUid: 2 });
   });
 
+  it("sends new: true only when a brand-new private chat is asked for", async () => {
+    const fetchMock = stubFetch(jsonResponse(makeChat({ id: "p2", visibility: "private", ownerUid: 2 })));
+    await openPrivateChat(7, { new: true });
+    expect(JSON.parse((fetchMock.mock.calls[0] as unknown as FetchCall)[1].body as string)).toEqual({
+      wid: 7,
+      new: true,
+    });
+    await openPrivateChat(7, { new: false });
+    expect(JSON.parse((fetchMock.mock.calls[1] as unknown as FetchCall)[1].body as string)).toEqual({ wid: 7 });
+  });
+
+  it("PATCHes a title or archived flag onto the private chat", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(makeChat({ id: "p1", visibility: "private", ownerUid: 2, archived: true })),
+    );
+    const chat = await updateChat("p1", { archived: true });
+    const [path, init] = lastCall(fetchMock);
+    expect(path).toBe("/api/v2/chats/p1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({ archived: true });
+    expect(chat.archived).toBe(true);
+  });
+
   it("parses an old chat payload without visibility as a group chat", async () => {
     const { visibility: _v, ownerUid: _o, ...legacy } = makeChat({ id: "c1" });
     stubFetch(jsonResponse(legacy));

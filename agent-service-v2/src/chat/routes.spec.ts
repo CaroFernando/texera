@@ -672,10 +672,17 @@ describe("agent turns over HTTP", () => {
 
 describe("private chats", () => {
   /** Opens (or re-opens) the caller's private chat on workflow 7. */
-  async function openPrivate(s: ReturnType<typeof setup>, who: TestUser) {
-    const res = await s.req("POST", "/api/v2/chats/private", who, { wid: 7 });
+  async function openPrivate(s: ReturnType<typeof setup>, who: TestUser, body: { new?: boolean } = {}) {
+    const res = await s.req("POST", "/api/v2/chats/private", who, { wid: 7, ...body });
     expect(res.status).toBe(200);
-    return (await res.json()) as { id: string; title: string; visibility: string; ownerUid: number | null };
+    return (await res.json()) as {
+      id: string;
+      title: string;
+      visibility: string;
+      ownerUid: number | null;
+      autoTitle: boolean;
+      archived: boolean;
+    };
   }
 
   /** Posts a plain user message into a chat as `who`; returns the message id. */
@@ -708,12 +715,65 @@ describe("private chats", () => {
     });
   }
 
-  it("opens the caller's private chat once, with the You + Texera title and the owner set", async () => {
+  it("opens the caller's private chat, titled New chat with autoTitle set and the owner set", async () => {
     const s = setup();
     const u = await users();
     const first = await openPrivate(s, u.alice);
-    expect(first).toMatchObject({ title: "You + Texera", visibility: "private", ownerUid: 1 });
+    expect(first).toMatchObject({ title: "New chat", visibility: "private", ownerUid: 1, autoTitle: true });
     expect((await openPrivate(s, u.alice)).id).toBe(first.id);
+  });
+
+  it("gives concurrent default opens (double click, two tabs) one private chat", async () => {
+    const s = setup();
+    const u = await users();
+    const opened = await Promise.all([1, 2, 3, 4].map(() => openPrivate(s, u.alice)));
+    expect(new Set(opened.map(c => c.id)).size).toBe(1);
+    const list = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as { visibility: string }[];
+    expect(list.filter(c => c.visibility === "private")).toHaveLength(1);
+  });
+
+  it("returns the most recently active private chat by default, and creates one when all are archived", async () => {
+    const s = setup();
+    const u = await users();
+    const first = await openPrivate(s, u.alice);
+    const second = await openPrivate(s, u.alice, { new: true });
+    expect(second.id).not.toBe(first.id);
+    // Activity in the first chat makes it the default again.
+    await say(s, u.alice, first.id);
+    expect((await openPrivate(s, u.alice)).id).toBe(first.id);
+
+    await s.req("PATCH", `/api/v2/chats/${first.id}`, u.alice, { archived: true });
+    await s.req("PATCH", `/api/v2/chats/${second.id}`, u.alice, { archived: true });
+    const fresh = await openPrivate(s, u.alice);
+    expect(fresh.id).not.toBe(first.id);
+    expect(fresh.id).not.toBe(second.id);
+    expect(fresh.archived).toBe(false);
+  });
+
+  it("starts another private chat with new: true, leaving the others in place", async () => {
+    const s = setup();
+    const u = await users();
+    const mine = await openPrivate(s, u.alice);
+    const created = await openPrivate(s, u.alice, { new: true });
+    expect(created).toMatchObject({ title: "New chat", visibility: "private", ownerUid: 1, autoTitle: true });
+    const list = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as {
+      id: string;
+      visibility: string;
+    }[];
+    // "general" is created on this first list; the private chats keep their creation order.
+    expect(list.filter(c => c.visibility === "private").map(c => c.id)).toEqual([mine.id, created.id]);
+  });
+
+  it("lists archived private chats of the owner with the archived flag set", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: true });
+    const list = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as {
+      id: string;
+      archived: boolean;
+    }[];
+    expect(list.find(c => c.id === chat.id)).toMatchObject({ archived: true });
   });
 
   it("does not announce a private chat on the workflow topic", async () => {
@@ -746,8 +806,8 @@ describe("private chats", () => {
     const mine = await openPrivate(s, u.alice);
     const list = (await (await s.req("GET", "/api/v2/chats?wid=7", u.alice)).json()) as { title: string; id: string }[];
     // Oldest first: the private chat was created before general.
-    expect(list.map(c => c.title)).toEqual(["You + Texera", "general"]);
-    expect(list.find(c => c.title === "You + Texera")?.id).toBe(mine.id);
+    expect(list.map(c => c.title)).toEqual(["New chat", "general"]);
+    expect(list.find(c => c.title === "New chat")?.id).toBe(mine.id);
   });
 
   it("does not show a private chat to others and reports visibility and owner on every chat", async () => {
@@ -807,12 +867,56 @@ describe("private chats", () => {
     expect((await s.req("GET", `/api/v2/chats/${chat.id}/messages`, u.bob)).status).toBe(404);
   });
 
-  it("refuses rename and archive of a private chat (403) for its owner", async () => {
+  it("lets the owner rename a private chat, which clears autoTitle, and publishes only on chat:<id>", async () => {
     const s = setup();
     const u = await users();
     const chat = await openPrivate(s, u.alice);
-    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { title: "mine" })).status).toBe(403);
-    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: true })).status).toBe(403);
+    const onChat = collector();
+    const onWorkflow = collector();
+    s.hub.subscribe(chatTopic(chat.id), onChat.client);
+    s.hub.subscribe(workflowTopic(7), onWorkflow.client);
+    const res = await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { title: "Filter setup" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ title: "Filter setup", autoTitle: false });
+    expect(onChat.frames).toEqual([
+      expect.objectContaining({
+        type: "chat.updated",
+        topic: chatTopic(chat.id),
+        chat: expect.objectContaining({ title: "Filter setup", autoTitle: false }),
+      }),
+    ]);
+    expect(onWorkflow.frames).toEqual([]);
+  });
+
+  it("lets the owner archive and unarchive a private chat", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    const archived = await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: true });
+    expect(archived.status).toBe(200);
+    expect(await archived.json()).toMatchObject({ archived: true });
+    const restored = await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: false });
+    expect(await restored.json()).toMatchObject({ archived: false });
+  });
+
+  it("lets the owner rename and archive a private chat on a read-only workflow", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await (async () => {
+      const res = await s.req("POST", "/api/v2/chats/private", u.alice, { wid: 9 });
+      return (await res.json()) as { id: string };
+    })();
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { title: "Read-only ok" })).status).toBe(200);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.alice, { archived: true })).status).toBe(200);
+  });
+
+  it("answers 404 to a non-owner's rename and archive of a private chat", async () => {
+    const s = setup();
+    const u = await users();
+    const chat = await openPrivate(s, u.alice);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.bob, { title: "mine" })).status).toBe(404);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.bob, { archived: true })).status).toBe(404);
+    expect((await s.req("PATCH", `/api/v2/chats/${chat.id}`, u.carol, { archived: true })).status).toBe(403);
   });
 
   it("refuses an anchored comment in a private chat (400)", async () => {

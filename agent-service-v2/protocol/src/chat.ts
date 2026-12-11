@@ -124,8 +124,10 @@ export const isAgentActive = (status: AgentTurnStatus | undefined) =>
 /** group: everyone with workflow access; private: one person + the agent (spec 11). */
 export const ChatVisibilitySchema = z.enum(["group", "private"]);
 export type ChatVisibility = z.infer<typeof ChatVisibilitySchema>;
-/** Title of every private chat; the UI shows it as "You + Texera". */
-export const PRIVATE_CHAT_TITLE = "You + Texera";
+/** Title of a new private chat until Texera names it after its first reply. */
+export const PRIVATE_CHAT_TITLE = "New chat";
+/** Longest title Texera gives a private chat. */
+export const AUTO_TITLE_MAX = 60;
 
 export const ChatSchema = z.object({
   id: z.string(),
@@ -134,6 +136,8 @@ export const ChatSchema = z.object({
   visibility: ChatVisibilitySchema.default("group"),
   /** The one human member of a private chat; null for group chats. */
   ownerUid: z.number().int().nullable().default(null),
+  /** Private chats only: still "New chat"; Texera names it after its first reply. Renaming by the owner clears it. */
+  autoTitle: z.boolean().default(false),
   archived: z.boolean(),
   createdAt: z.string(),
   lastMessageAt: z.string().nullable(),
@@ -155,7 +159,11 @@ export const CHAT_TITLE = z
  */
 export const CreateChatRequestSchema = z.object({ wid: z.number().int().positive(), title: CHAT_TITLE });
 /** POST /api/v2/chats/private → 200 Chat: the caller's private chat with the agent on `wid` (created on first use). */
-export const OpenPrivateChatRequestSchema = z.object({ wid: z.number().int().positive() });
+export const OpenPrivateChatRequestSchema = z.object({
+  wid: z.number().int().positive(),
+  /** true: always start a new private chat. Default: the caller's most recently active non-archived one (created if none). */
+  new: z.boolean().optional(),
+});
 /**
  * POST /api/v2/messages/:id/share → 201 Message (the system message in the target chat).
  * Only the owner of the private chat the message is in; only finished agent replies; the target must be a group chat

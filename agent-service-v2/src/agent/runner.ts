@@ -36,6 +36,7 @@ import type { MetadataService } from "../texera/metadata";
 import { recentChanges, isInteresting, renderChange } from "./changes";
 import { buildContext, type ConversationMessage } from "./context";
 import { createCompactor } from "./compaction";
+import { suggestChatTitle } from "./title";
 import type { AgentStore } from "./store";
 import { AGENT_HANDLE } from "./profile";
 import { buildSystemPrompt } from "./prompts";
@@ -338,6 +339,38 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
   const now = deps.now ?? (() => new Date());
   const jobs = new Map<string, Job>();
   const chains = new Map<string, Promise<void>>();
+  /** Auto-titles in flight (fire-and-forget after a done turn); idle() waits for them too. */
+  const titles = new Set<Promise<void>>();
+  const titling = new Set<string>();
+
+  /**
+   * Names a private chat after its first answered question (autoTitle). Runs in the background, never delays the
+   * turn, and never fails it: errors are logged. Only a turn with a user trigger counts (not follow-ups); group chats
+   * are left alone by chatInfo.
+   */
+  function autoTitle(job: Job, reply: string): void {
+    const question = (job.trigger?.parts ?? [])
+      .flatMap(p => (p.type === "text" ? [p.text] : []))
+      .join("\n")
+      .trim();
+    const { chatId } = job;
+    if (!question || titling.has(chatId)) return;
+    titling.add(chatId);
+    const work: Promise<void> = (async () => {
+      const info = await deps.chat.chatInfo(chatId);
+      if (!info || info.visibility !== "private" || !info.autoTitle) return;
+      const title = await suggestChatTitle(deps.model(deps.modelId), { question, answer: reply });
+      if (!title) return;
+      const applied = await deps.chat.applyAutoTitle(chatId, title);
+      deps.logger.info({ chatId, applied }, "private chat auto-titled");
+    })()
+      .catch(err => deps.logger.error({ err: safeErr(err), chatId }, "could not auto-title the chat"))
+      .finally(() => {
+        titling.delete(chatId);
+        titles.delete(work);
+      });
+    titles.add(work);
+  }
 
   /**
    * Origin of a follow-up turn (run report or scheduled): the chat decides it, so a follow-up in a private chat keeps
@@ -876,6 +909,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
         }
       }
       await finish(job, "done", replyParts(), { usage, proposalId });
+      autoTitle(job, text);
       try {
         const latest = await deps.ledger.latest(job.wid);
         if (latest && latest.id > prep.lastSeen) await deps.store.setLastSeen(chatId, AGENT_HANDLE, latest.id);
@@ -1137,7 +1171,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
     },
 
     async idle() {
-      while (chains.size > 0) await Promise.all([...chains.values()]);
+      while (chains.size > 0 || titles.size > 0) await Promise.all([...chains.values(), ...titles]);
     },
   };
 }

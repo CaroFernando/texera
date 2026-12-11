@@ -11,6 +11,7 @@ import {
   activeAgentMessages,
   groupChats,
   privateChatOf,
+  privateChatsOf,
   useCancelTurn,
   useChannel,
   useChats,
@@ -18,6 +19,7 @@ import {
   useSendMessage,
   useShareMessage,
   useToggleReaction,
+  useUpdateChat,
 } from "./chat-hooks";
 import { makeChat, makeMessage } from "./test-fixtures";
 
@@ -390,6 +392,110 @@ describe("private chat", () => {
     expect(privateChatOf(undefined, ME)).toBeUndefined();
     expect(groupChats(chats).map(c => c.id)).toEqual(["g1"]);
     expect(groupChats(undefined)).toEqual([]);
+  });
+});
+
+describe("private chats: new chats, listing, rename and archive", () => {
+  const GROUP = makeChat({ id: "g1" });
+  const PRIVATE = makeChat({ id: "p1", visibility: "private", ownerUid: ME, title: "You + Texera" });
+  const ARCHIVED = makeChat({
+    id: "p0",
+    visibility: "private",
+    ownerUid: ME,
+    title: "Old",
+    archived: true,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  const OLD = makeChat({
+    id: "p1",
+    visibility: "private",
+    ownerUid: ME,
+    title: "New chat",
+    autoTitle: true,
+    createdAt: "2026-02-01T00:00:00.000Z",
+  });
+  const RECENT = makeChat({
+    id: "p2",
+    visibility: "private",
+    ownerUid: ME,
+    title: "Recent",
+    createdAt: "2026-01-15T00:00:00.000Z",
+    lastMessageAt: "2026-03-01T00:00:00.000Z",
+  });
+
+  it("opens a brand-new private chat with { new: true } and adds it to the list", async () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.chats(7), [GROUP, OLD]);
+    const fetchMock = vi.fn(async () => jsonResponse(makeChat({ id: "p3", visibility: "private", ownerUid: ME })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() => useOpenPrivateChat(7), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await result.current.mutateAsync({ new: true });
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ wid: 7, new: true });
+    const list = client.getQueryData<Array<{ id: string }>>(queryKeys.chats(7))!;
+    expect(list.map(c => c.id)).toEqual(["g1", "p1", "p3"]);
+  });
+
+  it("without options the open call sends only the workflow", async () => {
+    const client = makeClient();
+    const fetchMock = vi.fn(async () => jsonResponse(PRIVATE));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useOpenPrivateChat(7), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ wid: 7 });
+  });
+
+  it("lists all private chats of the caller, archived included, newest activity first", () => {
+    const other = makeChat({ id: "x", visibility: "private", ownerUid: 99, lastMessageAt: "2027-01-01T00:00:00.000Z" });
+    const list = privateChatsOf([GROUP, OLD, ARCHIVED, RECENT, other], ME);
+    expect(list.map(c => c.id)).toEqual(["p2", "p1", "p0"]);
+    expect(privateChatsOf(undefined, ME)).toEqual([]);
+  });
+
+  it("renames or archives a chat and upserts the server copy into the list", async () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.chats(7), [GROUP, OLD]);
+    const renamed = { ...OLD, title: "Sizing", autoTitle: false };
+    const fetchMock = vi.fn(async () => jsonResponse(renamed));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() => useUpdateChat(), { wrapper: wrapperFor(client) });
+    await act(async () => {
+      await result.current.mutateAsync({ chatId: "p1", patch: { title: "Sizing" } });
+    });
+
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/v2/chats/p1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({ title: "Sizing" });
+    const list = client.getQueryData<Array<{ id: string; title: string; autoTitle: boolean }>>(queryKeys.chats(7))!;
+    expect(list.map(c => [c.id, c.title, c.autoTitle])).toEqual([
+      ["g1", "general", false],
+      ["p1", "Sizing", false],
+    ]);
+  });
+
+  it("a chat.updated frame from the chat topic renames and archives the chat in the list", () => {
+    const client = makeClient();
+    client.setQueryData(queryKeys.chats(7), [GROUP, { ...OLD, unreadCount: 3 }]);
+    // Frames carry the chat without unreadCount; the cached unread count must survive.
+    const { unreadCount: _unread, ...wire } = OLD;
+    applyFrame(client, {
+      type: "chat.updated",
+      topic: "chat:p1",
+      chat: { ...wire, title: "Auto named", autoTitle: false, archived: true },
+    });
+    const list = client.getQueryData<Array<{ id: string; title: string; archived: boolean; unreadCount: number }>>(
+      queryKeys.chats(7),
+    )!;
+    expect(list.find(c => c.id === "p1")).toMatchObject({ title: "Auto named", archived: true, unreadCount: 3 });
   });
 });
 

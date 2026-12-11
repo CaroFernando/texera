@@ -100,10 +100,13 @@ export function chatRoutes(deps: ChatRouteDeps) {
     return c.json(await service.createChat(c.get("user"), tokenOf(c), body.wid, body.title), 201);
   });
 
-  /** The caller's private chat with the agent on the workflow, created on first use (spec 11). */
+  /**
+   * The caller's private chat with the agent on the workflow (spec 11). `new: true` starts another one; by default the
+   * most recently active one is returned, or a new one is created when there is none.
+   */
   app.post("/api/v2/chats/private", auth, async c => {
     const body = await readBody(c, OpenPrivateChatRequestSchema);
-    return c.json(await service.openPrivateChat(c.get("user"), tokenOf(c), body.wid), 200);
+    return c.json(await service.openPrivateChat(c.get("user"), tokenOf(c), body.wid, { new: body.new }), 200);
   });
 
   app.patch("/api/v2/chats/:id", auth, async c => {
