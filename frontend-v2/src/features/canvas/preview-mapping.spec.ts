@@ -14,7 +14,9 @@ import {
   graphToContent,
   propertyChanges,
   sortSuggestions,
+  toPreviewEdge,
   type CanvasSuggestion,
+  type SuggestionItem,
 } from "./preview-mapping";
 
 const overlapping = (p: { x: number; y: number }, q: { x: number; y: number }) =>
@@ -434,5 +436,44 @@ describe("graphToContent", () => {
     expect(content.operatorPositions).toEqual({ a: { x: 1, y: 2 } });
     expect(content.operators.map(o => o.operatorID)).toEqual(["a"]);
     expect(content.commentBoxes).toEqual([]);
+  });
+});
+
+describe("toPreviewEdge reason label", () => {
+  const link: OperatorLink = {
+    linkID: "l1",
+    source: { operatorID: "a", portID: "output-0" },
+    target: { operatorID: "b", portID: "input-0" },
+  };
+  const item = (rationales: string[]): SuggestionItem => ({
+    kind: "added",
+    rationales,
+    changes: [],
+    suggestionId: "p1",
+    draft: false,
+    tag: "#1",
+    agentName: "Texera",
+    originLabel: null,
+    moreCount: 0,
+  });
+
+  it("shows the link's own reasoning", () => {
+    expect(toPreviewEdge(link, item(["Feed the filter"]), { dimmed: false }).data?.reason).toBe("Feed the filter");
+  });
+
+  it("drops reasoning an end operator already shows", () => {
+    const edge = toPreviewEdge(link, item(["Add a filter", "Feed it"]), {
+      dimmed: false,
+      endpointRationales: ["Add a filter"],
+    });
+    expect(edge.data?.reason).toBe("Feed it");
+    expect(
+      toPreviewEdge(link, item(["Add a filter"]), { dimmed: false, endpointRationales: ["Add a filter"] }).data?.reason,
+    ).toBeNull();
+  });
+
+  it("has no label without reasoning or while leaving", () => {
+    expect(toPreviewEdge(link, item([]), { dimmed: false }).data?.reason).toBeNull();
+    expect(toPreviewEdge(link, item(["x"]), { dimmed: false, motion: "leave" }).data?.reason).toBeNull();
   });
 });

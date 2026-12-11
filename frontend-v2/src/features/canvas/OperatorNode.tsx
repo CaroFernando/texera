@@ -53,8 +53,31 @@ function MoreChip({ count }: { count: number }) {
   );
 }
 
-/** Hover card for a suggestion item: rationale and the property diff (old → new). */
+/**
+ * The agent's reasoning for a suggested item, always visible under the node (no hover or click needed).
+ * Long reasons are clamped to three lines; the full text is in the title.
+ */
+export function ReasonNote({ rationales, className }: { rationales: string[]; className?: string }) {
+  if (rationales.length === 0) return null;
+  const text = rationales.join(" · ");
+  return (
+    <div
+      data-testid="suggestion-reason"
+      title={text}
+      className={cn("w-[200px] text-left text-[10.5px] leading-snug whitespace-normal text-ink-2", className)}
+    >
+      {/* Clamp on the inner element so padding on the box never shows a cut-off fourth line. */}
+      <p className="line-clamp-3">
+        <span className="font-semibold text-agent">Why: </span>
+        {text}
+      </p>
+    </div>
+  );
+}
+
+/** Hover card for a suggestion item: the full property diff (old → new). The reasoning is always shown inline. */
 function PreviewTooltip({ preview }: { preview: SuggestionItem }) {
+  if (preview.changes.length === 0) return null;
   return (
     <div
       role="tooltip"
@@ -63,11 +86,6 @@ function PreviewTooltip({ preview }: { preview: SuggestionItem }) {
       <div className="font-semibold">
         {PREVIEW_TITLE[preview.kind]} · {preview.tag}
       </div>
-      {preview.rationales.map((r, i) => (
-        <p key={i} className="whitespace-pre-wrap text-ink-2">
-          {r}
-        </p>
-      ))}
       {preview.changes.length > 0 ? (
         <ul className="flex flex-col gap-0.5 font-mono text-[10.5px]">
           {preview.changes.map(c => (
@@ -109,6 +127,7 @@ function InlineDiff({ item, onOpen, motion }: { item: SuggestionItem; onOpen?: (
         <span className="rounded bg-lock-soft px-1 text-[10px] font-semibold text-lock">{item.tag}</span>
         <MoreChip count={item.moreCount} />
       </span>
+      <ReasonNote rationales={item.rationales} className="w-full" />
       <ul className="flex flex-col gap-0.5 font-mono text-[10px] text-ink">
         {shown.map(c => (
           <li key={c.label} className="flex min-w-0 flex-col">
@@ -425,14 +444,24 @@ export function OperatorNode({ data, selected }: NodeProps<OperatorFlowNode>) {
             <span className="text-[10px] whitespace-nowrap text-ink-3">{suggestion.originLabel}</span>
           ) : null}
           <MoreChip count={suggestion.moreCount} />
+          <ReasonNote
+            rationales={suggestion.rationales}
+            className="mt-0.5 rounded-md border border-agent/40 bg-surface/95 px-1.5 py-1 shadow-sm"
+          />
         </div>
       ) : null}
 
       {!ghost && previewKind === "removed" && suggestion ? (
-        <div className="pointer-events-none absolute top-[88px] left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap">
-          <span className="rounded bg-err/10 px-1.5 text-[10px] font-semibold text-err">Will be removed</span>
-          <span className="text-[10px] text-ink-2">{suggestion.tag}</span>
-          <MoreChip count={suggestion.moreCount} />
+        <div className="pointer-events-none absolute top-[88px] left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <span className="rounded bg-err/10 px-1.5 text-[10px] font-semibold text-err">Will be removed</span>
+            <span className="text-[10px] text-ink-2">{suggestion.tag}</span>
+            <MoreChip count={suggestion.moreCount} />
+          </span>
+          <ReasonNote
+            rationales={suggestion.rationales}
+            className="mt-0.5 rounded-md border border-err/30 bg-surface/95 px-1.5 py-1 shadow-sm"
+          />
         </div>
       ) : null}
 

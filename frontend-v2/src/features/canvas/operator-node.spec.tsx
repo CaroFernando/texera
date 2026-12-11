@@ -120,7 +120,7 @@ describe("OperatorNode overlays", () => {
     expect(screen.queryByLabelText(/Texera is editing/)).toBeNull();
   });
 
-  it("renders a ghost with its suggested-by label, origin and rationale tooltip", () => {
+  it("renders a ghost with its suggested-by label, origin and its reasoning always visible", () => {
     renderNode({
       ...data,
       ghost: true,
@@ -132,8 +132,12 @@ describe("OperatorNode overlays", () => {
     });
     expect(screen.getByText("+ suggested by Texera · #3")).toBeInTheDocument();
     expect(screen.getByText("from Ana's private chat")).toBeInTheDocument();
-    expect(screen.getByText("Count the rows")).toBeInTheDocument();
-    expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent("Suggested operator");
+    // Visible without hover: not inside the (hidden) tooltip.
+    const reason = screen.getByTestId("suggestion-reason");
+    expect(reason).toHaveTextContent("Why: Count the rows");
+    expect(reason.closest('[role="tooltip"]')).toBeNull();
+    // No property diff for a ghost → no hover card at all.
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
   });
 
   it("shows a drafting tag and a pulse on a live draft ghost", () => {
@@ -169,8 +173,8 @@ describe("OperatorNode overlays", () => {
     expect(within(block).getByText("column")).toBeInTheDocument();
     expect(within(block).getByText('"name"')).toHaveClass("line-through", "text-err");
     expect(within(block).getByText('"age"')).toHaveClass("text-ok");
-    // The rationale stays in the hover card.
-    expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent("Use the age column");
+    // The reasoning is shown in the inline block, always visible.
+    expect(within(block).getByTestId("suggestion-reason")).toHaveTextContent("Why: Use the age column");
   });
 
   it("truncates long inline values and keeps the full value in the title", () => {
@@ -257,7 +261,7 @@ describe("OperatorNode overlays", () => {
     });
     expect(screen.getByText("Will be removed")).toBeInTheDocument();
     expect(screen.getByText("#5")).toBeInTheDocument();
-    expect(screen.getByText("Unused")).toBeInTheDocument();
+    expect(screen.getByTestId("suggestion-reason")).toHaveTextContent("Why: Unused");
   });
 
   it("shows an annotation count marker and opens a popover with the texts", async () => {

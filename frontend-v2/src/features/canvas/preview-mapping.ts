@@ -336,6 +336,8 @@ export function buildSuggestions(live: WorkflowContent, suggestions: CanvasSugge
 export interface PreviewEdgeData extends Record<string, unknown> {
   kind: PreviewKind;
   rationale: string;
+  /** Reasoning shown as an always-visible label on the link; null when an end operator already shows it. */
+  reason: string | null;
   /** Live draft: the edge animates. */
   draft: boolean;
   /** Focus mode dims edges outside the focused suggestion. */
@@ -352,8 +354,10 @@ export type PreviewFlowEdge = Edge<PreviewEdgeData, "preview">;
 export function toPreviewEdge(
   link: OperatorLink,
   item: SuggestionItem,
-  opts: { dimmed: boolean; onOpen?: () => void; motion?: MotionKind },
+  opts: { dimmed: boolean; onOpen?: () => void; motion?: MotionKind; endpointRationales?: string[] },
 ): PreviewFlowEdge {
+  const shownOnEnds = new Set(opts.endpointRationales ?? []);
+  const own = item.rationales.filter(r => !shownOnEnds.has(r));
   return {
     id: link.linkID,
     source: link.source.operatorID,
@@ -366,6 +370,7 @@ export function toPreviewEdge(
     data: {
       kind: item.kind,
       rationale: item.rationales.join("\n") || (item.kind === "added" ? "Suggested link" : "Link will be removed"),
+      reason: opts.motion === "leave" || own.length === 0 ? null : own.join(" · "),
       draft: item.draft,
       dimmed: opts.dimmed,
       onOpen: opts.onOpen,

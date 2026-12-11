@@ -50,6 +50,9 @@ import { AgentBadge } from "./AgentBadge";
 import { useAgentTour, useSuggestionBaseline, useSuggestionMotion } from "./use-suggestion-motion";
 import { useFollowAgent } from "./use-follow-agent";
 import { deleteSelection, linkLockedBy } from "./graph-edits";
+
+/** z-index of suggested operators (ghosts, modified, removed): above the rest, so their reasoning stays readable. */
+const SUGGESTION_Z = 5;
 import { useUndo } from "./use-undo";
 import { useWorkflowGraph } from "./use-workflow-graph";
 import { throttle } from "./throttle";
@@ -279,6 +282,8 @@ function CanvasInner({
         },
         position: dragPositions[n.id] ?? n.position,
         measured: measured[n.id],
+        // Suggested items sit above the others so their always-visible reasoning isn't covered by a neighbour.
+        zIndex: item ? SUGGESTION_Z : undefined,
         draggable: !readOnly && !commentMode,
       };
     });
@@ -315,6 +320,7 @@ function CanvasInner({
         ...n,
         // Controlled React Flow keeps a node hidden (and out of fitView) until its measured size is passed back.
         measured: measured[n.id],
+        zIndex: SUGGESTION_Z,
         selected: false,
         selectable: false,
         draggable: false,
@@ -378,6 +384,10 @@ function CanvasInner({
         dimmed: focusing && !focusLinkIds.has(link.linkID),
         onOpen: onOpenSuggestion ? () => onOpenSuggestion(plan.links[link.linkID].suggestionId) : undefined,
         motion: motion.edges[link.linkID],
+        endpointRationales: [
+          ...(plan.operators[link.source.operatorID]?.rationales ?? []),
+          ...(plan.operators[link.target.operatorID]?.rationales ?? []),
+        ],
       });
     const removed = graph.links.filter(l => plan.links[l.linkID]?.kind === "removed").map(edgeFor);
     const added = plan.ghostLinks.map(edgeFor);
