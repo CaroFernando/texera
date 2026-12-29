@@ -103,7 +103,8 @@
             "include": ["**/*.spec.ts"],
             "setupFiles": ["src/jsdom-svg-polyfill.ts"],
             "exclude": [
-              "**/*.browser.spec.ts"
+              "**/*.browser.spec.ts",
+              "**/*.perf.spec.ts"
             ]
           }
         },
@@ -116,6 +117,18 @@
             "tsConfig": "src/tsconfig.spec.json",
             "include": [
               "**/*.browser.spec.ts"
+            ]
+          }
+        },
+        "test-perf": {
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "buildTarget": "gui:build:test",
+            "runner": "vitest",
+            "runnerConfig": "vitest.browser.config.ts",
+            "tsConfig": "src/tsconfig.spec.json",
+            "include": [
+              "**/*.perf.spec.ts"
             ]
           }
         }
