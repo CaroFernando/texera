@@ -46,12 +46,12 @@ class TwitterFullArchiveSearchSourceOpDescSpec extends AnyFlatSpec with Matchers
   }
 
   "TwitterFullArchiveSearchSourceOpDesc" should
-    "default its query/date/credential fields (limit is 0, dates null)" in {
+    "default its query/date/credential fields (limit 100 per the annotation, dates null)" in {
     val d = new TwitterFullArchiveSearchSourceOpDesc
     d.searchQuery shouldBe null
     d.fromDateTime shouldBe null
     d.toDateTime shouldBe null
-    d.limit shouldBe 0
+    d.limit shouldBe 100
     d.apiKey shouldBe null
     d.apiSecretKey shouldBe null
     d.stopWhenRateLimited shouldBe false

@@ -45,10 +45,10 @@ class TwitterSearchSourceOpDescSpec extends AnyFlatSpec with Matchers {
     info.outputPorts should have length 1
   }
 
-  "TwitterSearchSourceOpDesc" should "default its query/credential fields (limit is 0, not 100)" in {
+  "TwitterSearchSourceOpDesc" should "default its query/credential fields (limit 100 per the annotation)" in {
     val d = new TwitterSearchSourceOpDesc
     d.searchQuery shouldBe null
-    d.limit shouldBe 0
+    d.limit shouldBe 100
     d.apiKey shouldBe null
     d.apiSecretKey shouldBe null
     d.stopWhenRateLimited shouldBe false

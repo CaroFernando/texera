@@ -58,7 +58,7 @@ class TwitterFullArchiveSearchSourceOpDesc extends TwitterSourceOpDesc {
   @JsonProperty(required = true, defaultValue = "100")
   @JsonSchemaTitle("Limit")
   @JsonSchemaDescription("Maximum number of tweets to retrieve")
-  var limit: Int = _
+  var limit: Int = 100
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
