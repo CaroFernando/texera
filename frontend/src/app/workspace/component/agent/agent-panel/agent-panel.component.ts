@@ -92,6 +92,9 @@ export class AgentPanelComponent implements OnInit, OnDestroy, OnChanges {
   // Active agent tracking - only one agent can be connected at a time
   activeAgentId: string | null = null;
 
+  /** Whether the page load already reopened an agent with a pending review (done once, never forced again). */
+  private pendingReviewReopened = false;
+
   constructor(
     private agentService: AgentService,
     private workflowActionService: WorkflowActionService,
@@ -121,7 +124,40 @@ export class AgentPanelComponent implements OnInit, OnDestroy, OnChanges {
         this.agents = agents;
         // Try to activate the agent if agentIdToActivate is set
         this.tryActivateAgentFromInput();
+        this.reopenPendingReview();
       });
+
+    // The open workflow may be known only after the agents are
+    this.workflowActionService
+      .workflowMetaDataChanged()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.reopenPendingReview());
+  }
+
+  /**
+   * On page load, reopen the tab of the open workflow's agent whose edits await review. Only the
+   * active agent is connected, so otherwise a reload would hide the review card and the canvas lock
+   * while the agent's edits stay on the canvas. Runs once, so it never pulls the user back later.
+   */
+  private reopenPendingReview(): void {
+    if (this.pendingReviewReopened || this.activeAgentId) {
+      return;
+    }
+    const currentWorkflowId = this.workflowActionService.getWorkflowMetadata()?.wid;
+    if (!currentWorkflowId || this.agents.length === 0) {
+      return;
+    }
+    this.pendingReviewReopened = true;
+    const agentIndex = this.agents.findIndex(
+      agent => agent.hasPendingReview && agent.delegate?.workflowId === currentWorkflowId
+    );
+    if (agentIndex === -1) {
+      return;
+    }
+    if (this.width === 0) {
+      this.width = AgentPanelComponent.MIN_PANEL_WIDTH;
+    }
+    this.switchToAgent(this.agents[agentIndex].id, agentIndex + 1);
   }
 
   ngOnChanges(changes: SimpleChanges): void {

@@ -41,7 +41,13 @@ import type {
 } from "./types/agent";
 import { AgentState, OperatorResultSerializationMode } from "./types/agent";
 import type { WsClientCommand, WsServerEvent } from "./types/ws";
-import { WsServerSnapshotEvent, WsServerStepEvent, WsServerStatusEvent, WsServerErrorEvent } from "./types/ws";
+import {
+  WsServerSnapshotEvent,
+  WsServerStepEvent,
+  WsServerStatusEvent,
+  WsServerErrorEvent,
+  WsServerReviewEvent,
+} from "./types/ws";
 import type { OperatorResultSummary } from "./types/execution";
 
 const agentStore = new Map<string, TexeraAgent>();
@@ -113,6 +119,7 @@ function getAgentInfo(agentId: string, agent: TexeraAgent): AgentInfo {
     disabledTools: Array.from(agentSettings.disabledTools),
     maxSteps: agentSettings.maxSteps,
     allowedOperatorTypes: agentSettings.allowedOperatorTypes,
+    editApprovalMode: agentSettings.editApprovalMode,
   };
 
   const delegateConfig = agent.getDelegateConfig();
@@ -134,6 +141,7 @@ function getAgentInfo(agentId: string, agent: TexeraAgent): AgentInfo {
         }
       : undefined,
     settings: settingsApi,
+    hasPendingReview: agent.getPendingReview() !== null,
   };
 }
 
@@ -223,6 +231,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
           disabledTools: settings.disabledTools ? new Set(settings.disabledTools) : undefined,
           maxSteps: settings.maxSteps,
           allowedOperatorTypes: settings.allowedOperatorTypes,
+          editApprovalMode: settings.editApprovalMode,
         });
       }
 
@@ -244,6 +253,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
             disabledTools: t.Optional(t.Array(t.String())),
             maxSteps: t.Optional(t.Integer({ minimum: 1 })),
             allowedOperatorTypes: t.Optional(t.Array(t.String())),
+            editApprovalMode: t.Optional(t.Union([t.Literal("auto"), t.Literal("review")])),
           })
         ),
       }),
@@ -308,7 +318,12 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
 
   .post("/:id/clear", ({ params: { id } }) => {
     const agent = getAgent(id);
+    const hadReview = agent.getPendingReview() !== null;
     agent.clearHistory();
+    // Clearing drops a pending review; tell the panels so they take the review card down.
+    if (hadReview) {
+      broadcastToAgentClients(id, new WsServerReviewEvent(null));
+    }
     return { status: "cleared" };
   })
 
@@ -331,6 +346,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
       disabledTools: Array.from(agentSettings.disabledTools),
       maxSteps: agentSettings.maxSteps,
       allowedOperatorTypes: agentSettings.allowedOperatorTypes,
+      editApprovalMode: agentSettings.editApprovalMode,
     };
   })
 
@@ -349,6 +365,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         "updating agent settings"
       );
 
+      const hadReview = agent.getPendingReview() !== null;
       agent.updateSettings({
         maxOperatorResultCharLimit: settings.maxOperatorResultCharLimit,
         maxOperatorResultCellCharLimit: settings.maxOperatorResultCellCharLimit,
@@ -361,7 +378,12 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         disabledTools: settings.disabledTools ? new Set(settings.disabledTools) : undefined,
         maxSteps: settings.maxSteps,
         allowedOperatorTypes: settings.allowedOperatorTypes,
+        editApprovalMode: settings.editApprovalMode,
       });
+      // Switching to auto accepts a pending review; tell the panels so they take the review card down.
+      if (hadReview && agent.getPendingReview() === null) {
+        broadcastToAgentClients(id, new WsServerReviewEvent(null));
+      }
 
       const agentSettings = agent.getSettings();
       return {
@@ -373,6 +395,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         disabledTools: Array.from(agentSettings.disabledTools),
         maxSteps: agentSettings.maxSteps,
         allowedOperatorTypes: agentSettings.allowedOperatorTypes,
+        editApprovalMode: agentSettings.editApprovalMode,
       };
     },
     {
@@ -385,6 +408,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         maxSteps: t.Optional(t.Integer({ minimum: 1 })),
         disabledTools: t.Optional(t.Array(t.String())),
         allowedOperatorTypes: t.Optional(t.Array(t.String())),
+        editApprovalMode: t.Optional(t.Union([t.Literal("auto"), t.Literal("review")])),
       }),
     }
   );
@@ -434,6 +458,16 @@ function broadcastToAgentClients(agentId: string, event: WsServerEvent): void {
   }
 }
 
+const NO_PENDING_REVIEW = "No pending review";
+const REVIEW_WHILE_RUNNING = "Cannot resolve a review while the agent is running";
+
+// Why an accept/reject cannot be applied right now, or undefined if it can.
+function reviewRefusal(agent: TexeraAgent): string | undefined {
+  if (agent.getPendingReview() === null) return NO_PENDING_REVIEW;
+  if (agent.isRunning()) return REVIEW_WHILE_RUNNING;
+  return undefined;
+}
+
 export function buildApp() {
   return new Elysia()
     .use(cors())
@@ -459,7 +493,10 @@ export function buildApp() {
 
         agent.addClient(ws);
 
-        sendEventToClient(ws, new WsServerSnapshotEvent(agent.getState(), agent.getAllSteps(), agent.getHead()));
+        sendEventToClient(
+          ws,
+          new WsServerSnapshotEvent(agent.getState(), agent.getAllSteps(), agent.getHead(), agent.getPendingReview())
+        );
       },
 
       async message(ws, messageData) {
@@ -507,6 +544,7 @@ export function buildApp() {
 
             broadcastToAgentClients(agentId, new WsServerStatusEvent(AgentState.GENERATING));
 
+            const hadReview = agent.getPendingReview() !== null;
             try {
               const result = await agent.sendMessage(msg.content, msg.messageSource);
 
@@ -523,12 +561,39 @@ export function buildApp() {
               agent.setStepCallback(null);
               broadcastToAgentClients(agentId, new WsServerErrorEvent(error.message));
             } finally {
+              // In review mode the run may have opened, updated, or (by undoing its own
+              // edits) closed a review. Sent before the run-end status so a client that
+              // re-enables its controls on that status already knows what to show.
+              if (hadReview || agent.getSettings().editApprovalMode === "review") {
+                broadcastToAgentClients(agentId, new WsServerReviewEvent(agent.getPendingReview()));
+              }
               // The run is over (success or failure) and TexeraAgent.sendMessage has
               // reset the agent to its resting state (AVAILABLE) in its own finally.
               // This status frame is the run-end signal (it also unsticks the client
               // from GENERATING after errors).
               broadcastToAgentClients(agentId, new WsServerStatusEvent(agent.getState()));
             }
+            return;
+          }
+
+          case "WsClientAcceptReviewCommand": {
+            const error = reviewRefusal(agent);
+            if (error || !agent.acceptPendingReview()) {
+              sendEventToClient(ws, new WsServerErrorEvent(error ?? NO_PENDING_REVIEW));
+              return;
+            }
+            broadcastToAgentClients(agentId, new WsServerReviewEvent(null));
+            return;
+          }
+
+          case "WsClientRejectReviewCommand": {
+            const error = reviewRefusal(agent);
+            if (error || !(await agent.rejectPendingReview())) {
+              sendEventToClient(ws, new WsServerErrorEvent(error ?? NO_PENDING_REVIEW));
+              return;
+            }
+            const restored = agent.getWorkflowState().getWorkflowContent();
+            broadcastToAgentClients(agentId, new WsServerReviewEvent(null, restored));
             return;
           }
 
@@ -597,8 +662,9 @@ function printStartupMessage(app: ReturnType<typeof buildApp>) {
     }
     console.log("         Send: { type: 'WsClientPromptCommand', content: '...' }");
     console.log("         Send: { type: 'WsClientStopCommand' }");
+    console.log("         Send: { type: 'WsClientAcceptReviewCommand' | 'WsClientRejectReviewCommand' }");
     console.log(
-      "         Recv: { type: 'WsServerSnapshotEvent' | 'WsServerStepEvent' | 'WsServerStatusEvent' | 'WsServerErrorEvent', ... }"
+      "         Recv: { type: 'WsServerSnapshotEvent' | 'WsServerStepEvent' | 'WsServerStatusEvent' | 'WsServerErrorEvent' | 'WsServerReviewEvent', ... }"
     );
   }
 

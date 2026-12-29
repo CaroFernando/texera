@@ -24,12 +24,14 @@ import { WorkflowState } from "./workflow-state";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { WorkflowResultState } from "./workflow-result-state";
 import { formatOperatorResult } from "./tools/result-formatting";
-import type { AgentSettings, ReActStep, TokenUsage, UserInfo } from "../types/agent";
+import type { AgentSettings, EditApprovalMode, PendingReview, ReActStep, TokenUsage, UserInfo } from "../types/agent";
+import type { WorkflowContent } from "../types/workflow";
 import {
   AgentState as AgentStateEnum,
   DEFAULT_AGENT_SETTINGS,
   OperatorResultSerializationMode,
   INITIAL_STEP_ID,
+  isEditApprovalMode,
 } from "../types/agent";
 import { buildSystemPrompt } from "./prompts";
 import {
@@ -123,6 +125,14 @@ export class TexeraAgent {
   private abortController: AbortController | null = null;
 
   private workflowChangeSubscription: Subscription | null = null;
+
+  // Review mode (see EditApprovalMode). The baseline is set from the start of the first run of a
+  // review cycle until the user accepts or rejects; the pending review once a run ends changed.
+  private reviewBaseline: WorkflowContent | null = null;
+  private reviewMessageIds: string[] = [];
+  private pendingReview: PendingReview | null = null;
+  /** Runs whose edits the user rejected; their tasks stay in the context, marked as undone. */
+  private rejectedMessageIds = new Set<string>();
 
   private log: Logger;
 
@@ -357,8 +367,18 @@ export class TexeraAgent {
     disabledTools?: Set<string>;
     maxSteps?: number;
     allowedOperatorTypes?: string[];
+    editApprovalMode?: EditApprovalMode;
   }): void {
     let promptNeedsRebuild = false;
+
+    // Unknown values are ignored rather than trusted: the field reaches here from request bodies.
+    if (isEditApprovalMode(updates.editApprovalMode)) {
+      this.settings.editApprovalMode = updates.editApprovalMode;
+      if (updates.editApprovalMode === "auto") {
+        // Leaving review mode keeps what is on the canvas, i.e. accepts a pending review.
+        this.endReview();
+      }
+    }
 
     if (updates.maxOperatorResultCharLimit !== undefined) {
       this.settings.maxOperatorResultCharLimit = updates.maxOperatorResultCharLimit;
@@ -470,25 +490,9 @@ export class TexeraAgent {
     const workflowChanged$ = this.workflowState.getWorkflowChangedStream();
 
     if (this.delegateConfig?.workflowId && this.delegateConfig.userToken) {
-      const persistSubscription = workflowChanged$.pipe(debounceTime(PERSIST_DEBOUNCE_MS)).subscribe(async () => {
-        if (!this.delegateConfig?.workflowId || !this.delegateConfig.userToken) {
-          return;
-        }
-
-        try {
-          const { persistWorkflow } = await import("../api/workflow-api");
-          const workflowContent = this.workflowState.getWorkflowContent();
-          await persistWorkflow(
-            this.delegateConfig.userToken,
-            this.delegateConfig.workflowId,
-            this.delegateConfig.workflowName || "Agent Workflow",
-            workflowContent
-          );
-          this.log.debug({ workflowId: this.delegateConfig.workflowId }, "auto-persisted workflow");
-        } catch (error) {
-          this.log.error({ err: error }, "failed to auto-persist workflow");
-        }
-      });
+      const persistSubscription = workflowChanged$
+        .pipe(debounceTime(PERSIST_DEBOUNCE_MS))
+        .subscribe(() => this.persistNow());
 
       subscription.add(persistSubscription);
     }
@@ -497,11 +501,101 @@ export class TexeraAgent {
     this.workflowState.addSubscription(subscription);
   }
 
+  /** Saves the current workflow to the backend as the delegating user. Failures are logged, not thrown. */
+  private async persistNow(): Promise<void> {
+    if (!this.delegateConfig?.workflowId || !this.delegateConfig.userToken) {
+      return;
+    }
+
+    try {
+      const { persistWorkflow } = await import("../api/workflow-api");
+      const workflowContent = this.workflowState.getWorkflowContent();
+      await persistWorkflow(
+        this.delegateConfig.userToken,
+        this.delegateConfig.workflowId,
+        this.delegateConfig.workflowName || "Agent Workflow",
+        workflowContent
+      );
+      this.log.debug({ workflowId: this.delegateConfig.workflowId }, "auto-persisted workflow");
+    } catch (error) {
+      this.log.error({ err: error }, "failed to auto-persist workflow");
+    }
+  }
+
+  /** A pending review, or null. Returns a copy so callers cannot alter what the user is deciding on. */
+  getPendingReview(): PendingReview | null {
+    return this.pendingReview ? structuredClone(this.pendingReview) : null;
+  }
+
+  /**
+   * Keeps the reviewed edits. They are already applied and persisted, so this only ends the review.
+   * Refused (false) when nothing is pending or a run is in flight.
+   */
+  acceptPendingReview(): boolean {
+    if (this.pendingReview === null || this.isRunning()) {
+      return false;
+    }
+    this.endReview();
+    return true;
+  }
+
+  /**
+   * Discards the reviewed edits: restores the baseline and saves it. Refused (false) when nothing is
+   * pending or a run is in flight.
+   */
+  async rejectPendingReview(): Promise<boolean> {
+    if (this.pendingReview === null || this.isRunning()) {
+      return false;
+    }
+    this.workflowState.setWorkflowContent(structuredClone(this.pendingReview.baseline));
+    // Otherwise the next run's context shows these tasks' edits as done, and the model edits operators
+    // that no longer exist.
+    this.pendingReview.messageIds.forEach(id => this.rejectedMessageIds.add(id));
+    this.endReview();
+    // setWorkflowContent emits no change event, so the debounced auto-persist would never see this.
+    await this.persistNow();
+    return true;
+  }
+
+  /** Runs at the end of every run in a review cycle: holds the change, or ends the cycle if there is none. */
+  private settleReview(): void {
+    if (this.reviewBaseline === null) {
+      return;
+    }
+    const proposed = structuredClone(this.workflowState.getWorkflowContent());
+    if (JSON.stringify(proposed) === JSON.stringify(this.reviewBaseline)) {
+      this.endReview();
+      return;
+    }
+    this.pendingReview = { baseline: this.reviewBaseline, proposed, messageIds: [...this.reviewMessageIds] };
+  }
+
+  private endReview(): void {
+    this.reviewBaseline = null;
+    this.reviewMessageIds = [];
+    this.pendingReview = null;
+  }
+
+  /** True from the start of a run until it has fully settled. */
+  isRunning(): boolean {
+    return this.abortController !== null;
+  }
+
   async sendMessage(userMessage: string, messageSource?: "chat" | "feedback"): Promise<AgentMessageResult> {
     const messageId = `msg-${this.agentId}-${++this.messageCounter}-${Date.now()}`;
     let stepIndex = 0;
 
     await this.refreshWorkflowFromBackend();
+
+    if (this.settings.editApprovalMode === "review") {
+      // The first run of a review cycle fixes the baseline; follow-up runs ("request changes") keep
+      // it, so the review covers everything since the user last decided.
+      if (this.reviewBaseline === null) {
+        this.reviewBaseline = structuredClone(this.workflowState.getWorkflowContent());
+        this.reviewMessageIds = [];
+      }
+      this.reviewMessageIds.push(messageId);
+    }
 
     this.abortController = new AbortController();
 
@@ -566,7 +660,8 @@ export class TexeraAgent {
             this.workflowState,
             this.getFormattedResultsForDAG(),
             false,
-            compilationResult
+            compilationResult,
+            this.rejectedMessageIds
           );
           lastPreparedMessages = processed;
           return { messages: processed };
@@ -731,6 +826,8 @@ export class TexeraAgent {
         error: errorMessage,
       };
     } finally {
+      // Settle on every exit: a stopped or failed run can leave edits behind, and those need review too.
+      this.settleReview();
       this.abortController = null;
       this.currentMessageId = undefined;
       this.state = AgentStateEnum.AVAILABLE;
@@ -754,6 +851,9 @@ export class TexeraAgent {
   }
 
   clearHistory(): void {
+    // The workflow on screen stays as it is, so a pending review is kept (accepted), not rolled back.
+    this.endReview();
+    this.rejectedMessageIds.clear();
     this.reActStepsByMessageId.clear();
     this.stepsById.clear();
     this.currentMessageId = undefined;

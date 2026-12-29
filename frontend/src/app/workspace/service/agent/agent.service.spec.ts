@@ -21,13 +21,13 @@ import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { of, throwError } from "rxjs";
 import { AgentService, AgentInfo, AgentSettingsApi, ModelType, OperatorResultSummary } from "./agent.service";
-import { AgentState, ReActStep } from "./agent-types";
+import { AgentState, PendingReview, ReActStep } from "./agent-types";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
-import { Workflow } from "../../../common/type/workflow";
+import { Workflow, WorkflowContent } from "../../../common/type/workflow";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 
 /**
@@ -1003,6 +1003,121 @@ describe("AgentService", () => {
         service.deactivateAgent("agent-1");
       });
     });
+
+    describe("review mode", () => {
+      const review: PendingReview = {
+        baseline: { operators: [{ operatorID: "op1" }] } as unknown as WorkflowContent,
+        proposed: { operators: [] } as unknown as WorkflowContent,
+        messageIds: ["m1"],
+      };
+
+      function openAgent(): FakeWebSocket {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const ws = FakeWebSocket.latest();
+        ws.readyState = FakeWebSocket.OPEN;
+        return ws;
+      }
+
+      it("starts with no pending review, also for an agent it does not track yet", () => {
+        let current: PendingReview | null | undefined;
+        service.getPendingReviewObservable("untracked").subscribe(r => (current = r));
+
+        expect(current).toBeNull();
+        expect(service.getPendingReview("untracked")).toBeNull();
+      });
+
+      it("takes the pending review from the snapshot sent on connect", () => {
+        const ws = openAgent();
+        let current: PendingReview | null = null;
+        service.getPendingReviewObservable("agent-1").subscribe(r => (current = r));
+
+        emit(ws, { type: "WsServerSnapshotEvent", state: "AVAILABLE", pendingReview: review });
+
+        expect(current).toEqual(review);
+        expect(service.getPendingReview("agent-1")).toEqual(review);
+      });
+
+      it("keeps the current review when a snapshot from an older backend has no review field", () => {
+        const ws = openAgent();
+        emit(ws, { type: "WsServerReviewEvent", pendingReview: review });
+
+        emit(ws, { type: "WsServerSnapshotEvent", state: "AVAILABLE" });
+
+        expect(service.getPendingReview("agent-1")).toEqual(review);
+      });
+
+      it("opens and clears the review on WsServerReviewEvent without touching the workflow", () => {
+        const ws = openAgent();
+        const workflows: (Workflow | null)[] = [];
+        service.getWorkflowObservable("agent-1").subscribe(w => workflows.push(w));
+
+        emit(ws, { type: "WsServerReviewEvent", pendingReview: review });
+        expect(service.getPendingReview("agent-1")).toEqual(review);
+
+        emit(ws, { type: "WsServerReviewEvent", pendingReview: null });
+        expect(service.getPendingReview("agent-1")).toBeNull();
+
+        expect(workflows).toEqual([null]);
+      });
+
+      it("treats a review event with a missing review as resolved", () => {
+        const ws = openAgent();
+        emit(ws, { type: "WsServerReviewEvent", pendingReview: review });
+
+        emit(ws, { type: "WsServerReviewEvent" });
+
+        expect(service.getPendingReview("agent-1")).toBeNull();
+      });
+
+      it("reloads the workflow with the restored content a reject carries", () => {
+        const ws = openAgent();
+        let workflow: Workflow | null = null;
+        service.getWorkflowObservable("agent-1").subscribe(w => (workflow = w));
+
+        emit(ws, { type: "WsServerReviewEvent", pendingReview: null, workflowContent: review.baseline });
+
+        expect(workflow!.content).toEqual(review.baseline);
+        expect((service as any).agentStateTracking.get("agent-1").wsWorkflowActive).toBe(true);
+      });
+
+      it("sends accept and reject as their own commands over an open socket", () => {
+        const ws = openAgent();
+
+        service.acceptReview("agent-1");
+        service.rejectReview("agent-1");
+
+        expect(ws.send.mock.calls.map(c => JSON.parse(c[0]))).toEqual([
+          { type: "WsClientAcceptReviewCommand" },
+          { type: "WsClientRejectReviewCommand" },
+        ]);
+        expect(notification.error).not.toHaveBeenCalled();
+      });
+
+      it("reports, and sends nothing, when there is no open socket to decide over", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const ws = FakeWebSocket.latest(); // still CONNECTING
+
+        service.acceptReview("agent-1");
+        service.rejectReview("unknown-agent");
+
+        expect(ws.send).not.toHaveBeenCalled();
+        expect(notification.error).toHaveBeenCalledTimes(2);
+        expect(notification.error).toHaveBeenCalledWith("WebSocket connection not available");
+      });
+
+      it("surfaces a failed send as a notification", () => {
+        const ws = openAgent();
+        ws.send.mockImplementationOnce(() => {
+          throw new Error("socket closed");
+        });
+
+        service.rejectReview("agent-1");
+
+        expect(notification.error).toHaveBeenCalledWith("Failed to send review decision");
+      });
+    });
   });
 
   describe("clearMessages", () => {
@@ -1063,6 +1178,22 @@ describe("AgentService", () => {
       service.setHoveredMessage("agent-1", null);
 
       expect(latest).toEqual({ viewedOperatorIds: [], addedOperatorIds: [], modifiedOperatorIds: [] });
+    });
+
+    it("showReviewHighlight labels a review's added and modified operators on the canvas", () => {
+      let latest:
+        | { viewedOperatorIds: string[]; addedOperatorIds: string[]; modifiedOperatorIds: string[] }
+        | undefined;
+      service.getHoveredMessageOperatorsObservable("agent-1").subscribe(v => (latest = v));
+
+      service.showReviewHighlight("agent-1", ["op3", "op4"], ["op1"]);
+
+      expect(latest).toEqual({ viewedOperatorIds: [], addedOperatorIds: ["op3", "op4"], modifiedOperatorIds: ["op1"] });
+    });
+
+    it("showReviewHighlight ignores an agent it does not track", () => {
+      expect(() => service.showReviewHighlight("untracked", ["op1"], [])).not.toThrow();
+      expect((service as any).agentStateTracking.has("untracked")).toBe(false);
     });
   });
 

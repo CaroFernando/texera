@@ -31,7 +31,7 @@ import { AgentPanelComponent } from "./agent-panel.component";
 import { AgentRegistrationComponent } from "./agent-registration/agent-registration.component";
 import { AgentChatComponent } from "./agent-chat/agent-chat.component";
 import { AgentInfo, AgentService, ModelType } from "../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../service/agent/agent-types";
+import { AgentState, PendingReview, ReActStep } from "../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
@@ -102,7 +102,11 @@ describe("AgentPanelComponent", () => {
   let fixture: ComponentFixture<AgentPanelComponent>;
   let component: AgentPanelComponent;
   let agentService: MockAgentService;
-  let workflowAction: { getWorkflowMetadata: ReturnType<typeof vi.fn> };
+  let workflowAction: {
+    getWorkflowMetadata: ReturnType<typeof vi.fn>;
+    workflowMetaDataChanged: () => Observable<void>;
+  };
+  let metadataChanged: Subject<void>;
   let notification: Record<"success" | "error" | "warning" | "info", ReturnType<typeof vi.fn>>;
   // Element injected before the fixture so loadPanelSettings' getElementById("agent-container")
   // resolves to a style object the test controls (jsdom does not round-trip `transform`
@@ -112,7 +116,11 @@ describe("AgentPanelComponent", () => {
   beforeEach(async () => {
     localStorage.clear();
     agentService = new MockAgentService();
-    workflowAction = { getWorkflowMetadata: vi.fn().mockReturnValue({ wid: CURRENT_WID }) };
+    metadataChanged = new Subject<void>();
+    workflowAction = {
+      getWorkflowMetadata: vi.fn().mockReturnValue({ wid: CURRENT_WID }),
+      workflowMetaDataChanged: () => metadataChanged.asObservable(),
+    };
     notification = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
 
     TestBed.overrideComponent(AgentPanelComponent, {
@@ -279,6 +287,63 @@ describe("AgentPanelComponent", () => {
       fixture.detectChanges();
 
       expect(agentService.activateAgent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reopening a pending review on load", () => {
+    const pending = (id: string, workflowId: number): AgentInfo => ({
+      ...makeDelegateAgent(id, workflowId),
+      hasPendingReview: true,
+    });
+
+    it("opens the panel on the open workflow's agent whose edits await review", () => {
+      agentService.agentList = [makeDelegateAgent("a", CURRENT_WID), pending("b", CURRENT_WID)];
+      createComponent();
+
+      expect(component.width).toBe(400);
+      expect(component.activeAgentId).toBe("b");
+      expect(agentService.activateAgent).toHaveBeenCalledWith("b");
+      expect(component.selectedTabIndex).toBe(2);
+    });
+
+    it("leaves the panel alone when the pending review belongs to another workflow", () => {
+      agentService.agentList = [pending("a", CURRENT_WID + 1)];
+      createComponent();
+
+      expect(component.activeAgentId).toBeNull();
+      expect(component.selectedTabIndex).toBe(0);
+      expect(component.width).toBe(0);
+    });
+
+    it("waits for the open workflow to be known", () => {
+      workflowAction.getWorkflowMetadata.mockReturnValue({ wid: undefined });
+      agentService.agentList = [pending("a", CURRENT_WID)];
+      createComponent();
+      expect(component.activeAgentId).toBeNull();
+
+      workflowAction.getWorkflowMetadata.mockReturnValue({ wid: CURRENT_WID });
+      metadataChanged.next();
+
+      expect(component.activeAgentId).toBe("a");
+    });
+
+    it("reopens only once, so it never pulls the user back to the agent later", () => {
+      agentService.agentList = [pending("a", CURRENT_WID)];
+      createComponent();
+      component.onTabSelectChange(0); // the user goes to "+ Agent"
+
+      metadataChanged.next();
+      agentService.agentChangeSubject.next();
+
+      expect(component.activeAgentId).toBeNull();
+      expect(component.selectedTabIndex).toBe(0);
+    });
+
+    it("defers to an explicitly requested agent", () => {
+      agentService.agentList = [makeDelegateAgent("a", CURRENT_WID), pending("b", CURRENT_WID)];
+      createComponent("a");
+
+      expect(component.activeAgentId).toBe("a");
     });
   });
 
@@ -709,7 +774,9 @@ describe("AgentPanelComponent", () => {
       public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => of([]));
       public getHeadIdObservable = vi.fn((): Observable<string | null> => of(null));
       public getWorkflowObservable = vi.fn((): Observable<Workflow | null> => of(null));
+      public getPendingReviewObservable = vi.fn((): Observable<PendingReview | null> => of(null));
       public setHoveredMessage = vi.fn();
+      public showReviewHighlight = vi.fn();
 
       // agent-registration
       public fetchModelTypes = vi.fn((): Observable<ModelType[]> => of([MODEL]));
@@ -729,7 +796,10 @@ describe("AgentPanelComponent", () => {
         providers: [
           NzModalService,
           { provide: AgentService, useValue: service },
-          { provide: WorkflowActionService, useValue: { ...workflowAction, reloadWorkflow: vi.fn() } },
+          {
+            provide: WorkflowActionService,
+            useValue: { ...workflowAction, reloadWorkflow: vi.fn(), workflowMetaDataChanged: () => new Subject() },
+          },
           { provide: NotificationService, useValue: notification },
           { provide: WorkflowPersistService, useValue: { setWorkflowPersistFlag: vi.fn() } },
           { provide: ComputingUnitStatusService, useValue: { getStatus: () => of(ComputingUnitState.Running) } },

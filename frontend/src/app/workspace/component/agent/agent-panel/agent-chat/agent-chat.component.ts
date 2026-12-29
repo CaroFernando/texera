@@ -32,7 +32,9 @@ import {
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { Subject } from "rxjs";
 import { distinctUntilChanged, filter, pairwise, startWith, takeUntil } from "rxjs/operators";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentState, EditApprovalMode, PendingReview, ReActStep } from "../../../../service/agent/agent-types";
+import { diffWorkflows, WorkflowDiff } from "../../../../service/agent/workflow-diff";
+import { ReviewCanvasService } from "../../../../service/agent/review-canvas.service";
 import { AgentInfo, AgentService } from "../../../../service/agent/agent.service";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
@@ -59,6 +61,8 @@ import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { NzInputNumberComponent } from "ng-zorro-antd/input-number";
 import { NzTagComponent } from "ng-zorro-antd/tag";
 import { NzSwitchComponent } from "ng-zorro-antd/switch";
+import { NzCheckboxComponent } from "ng-zorro-antd/checkbox";
+import { ReviewDiffComponent } from "../review-diff/review-diff.component";
 
 @UntilDestroy()
 @Component({
@@ -89,12 +93,15 @@ import { NzSwitchComponent } from "ng-zorro-antd/switch";
     NzInputGroupComponent,
     NzInputGroupWhitSuffixOrPrefixDirective,
     NzSwitchComponent,
+    NzCheckboxComponent,
+    ReviewDiffComponent,
   ],
 })
 export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, OnChanges {
   @Input() agentInfo!: AgentInfo;
   @Input() isActive: boolean = false;
   @ViewChild("messageContainer", { static: false }) messageContainer?: ElementRef;
+  @ViewChild("messageInput", { static: false }) messageInput?: ElementRef<HTMLTextAreaElement>;
 
   /** All steps (for timeline rendering) */
   public agentResponses: ReActStep[] = [];
@@ -122,6 +129,18 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public settingsAllowedOperatorTypes: string[] = []; // Allowed operator types for general mode
   public allAvailableOperatorTypes: Array<{ type: string; description: string }> = []; // All operator types from backend
   public operatorTypeSearchQuery = ""; // Search filter for operator types
+  public settingsEditApprovalMode: EditApprovalMode = "auto";
+
+  // Review mode: edits awaiting the user's decision, and their readable diff (null when the
+  // content cannot be diffed; the card then still offers the decision).
+  public pendingReview: PendingReview | null = null;
+  public reviewDiff: WorkflowDiff | null = null;
+  /** True while "Reject all" waits for its confirming second click. */
+  public confirmingReject = false;
+  /** Whether this chat's review is the one decorating the canvas. */
+  private showingReviewOnCanvas = false;
+  /** True while the canvas shows the workflow from before this chat's review. */
+  public viewingOriginal = false;
 
   // Track if we disabled auto-persist so we can re-enable it on destroy
   private disabledAutoPersist = false;
@@ -134,7 +153,8 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     private workflowActionService: WorkflowActionService,
     private notificationService: NotificationService,
     private cdr: ChangeDetectorRef,
-    private workflowPersistService: WorkflowPersistService
+    private workflowPersistService: WorkflowPersistService,
+    private reviewCanvasService: ReviewCanvasService
   ) {}
 
   ngOnInit(): void {
@@ -165,6 +185,8 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       .pipe(untilDestroyed(this))
       .subscribe(state => {
         this.agentState = state;
+        // A review-mode run locks the canvas while it lasts
+        this.updateReviewLock();
         // Force immediate change detection
         this.cdr.detectChanges();
       });
@@ -229,6 +251,34 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
         }
       });
 
+    this.settingsEditApprovalMode = this.agentInfo.settings?.editApprovalMode ?? "auto";
+
+    // Review mode: show the card, label the changes on the canvas, and lock the canvas meanwhile
+    this.agentService
+      .getPendingReviewObservable(this.agentInfo.id)
+      .pipe(untilDestroyed(this))
+      .subscribe(review => {
+        this.pendingReview = review;
+        this.reviewDiff = review ? this.diffReview(review) : null;
+        this.confirmingReject = false;
+        this.syncReviewOnCanvas();
+        // Rest the canvas labels on the review while there is one, and on the latest step after.
+        this.setHoveredMessage(null);
+        this.shouldScrollToBottom = true;
+        this.cdr.detectChanges();
+      });
+
+    // Whether this agent's review concerns the canvas depends on which workflow is open
+    this.workflowActionService
+      .workflowMetaDataChanged()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.syncReviewOnCanvas());
+
+    this.reviewCanvasService.state$.pipe(untilDestroyed(this)).subscribe(state => {
+      this.viewingOriginal = state.viewingOriginal && state.review !== null && state.review === this.pendingReview;
+      this.cdr.detectChanges();
+    });
+
     // Note: Workflow subscription is started/stopped via ngOnChanges based on isActive
     // This prevents automatic workflow switching when multiple agents are running
 
@@ -245,6 +295,8 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       } else {
         this.stopWorkflowSubscription();
       }
+      // The canvas shows the active tab's workflow, so only the active tab's review goes on it.
+      this.syncReviewOnCanvas();
     }
   }
 
@@ -274,7 +326,15 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       )
       .subscribe(workflow => {
         if (workflow) {
+          if (this.showingReviewOnCanvas) {
+            // A newer agent version replaces the original view rather than hiding behind it.
+            this.reviewCanvasService.showChanges();
+          }
           this.workflowActionService.reloadWorkflow(workflow, false, false);
+          // A reload rebuilds the operator views, which drops their review outlines
+          if (this.showingReviewOnCanvas) {
+            this.reviewCanvasService.redecorate();
+          }
         }
       });
   }
@@ -296,6 +356,11 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     if (this.disabledAutoPersist) {
       this.workflowPersistService.setWorkflowPersistFlag(true);
     }
+
+    // Never leave the canvas locked or decorated by a review this chat can no longer show
+    this.pendingReview = null;
+    this.syncReviewOnCanvas();
+    this.reviewCanvasService.setLock(this.agentInfo.id, null);
   }
 
   ngAfterViewChecked(): void {
@@ -306,6 +371,17 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   }
 
   public setHoveredMessage(index: number | null): void {
+    // With edits awaiting review, the canvas rests on the review's changes rather than the latest step
+    if (index === null && this.pendingReview) {
+      this.hoveredMessageIndex = null;
+      this.agentService.showReviewHighlight(
+        this.agentInfo.id,
+        this.reviewDiff?.added.map(op => op.operatorID) ?? [],
+        this.reviewDiff?.modified.map(op => op.operatorID) ?? []
+      );
+      return;
+    }
+
     // When unhovered (null), automatically revert to latest step
     if (index === null && this.visibleSteps.length > 0) {
       index = this.visibleSteps.length - 1;
@@ -349,6 +425,7 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
         this.settingsExecutionTimeoutMinutes = settings.executionTimeoutMinutes ?? 10;
         this.settingsMaxSteps = settings.maxSteps ?? 10;
         this.settingsAllowedOperatorTypes = settings.allowedOperatorTypes ?? [];
+        this.settingsEditApprovalMode = settings.editApprovalMode ?? "auto";
       });
 
     // Fetch all available operator types
@@ -367,6 +444,11 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public sendMessage(): void {
     if (!this.currentMessage.trim() || !this.canSendMessage()) {
       return;
+    }
+
+    // Requesting changes builds on the agent's version, so leave the original view first.
+    if (this.showingReviewOnCanvas) {
+      this.reviewCanvasService.showChanges();
     }
 
     const userMessage = this.currentMessage.trim();
@@ -449,6 +531,103 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
 
   public stopGeneration(): void {
     this.agentService.stopGeneration(this.agentInfo.id);
+  }
+
+  /** Review decisions wait for the agent to finish revising. */
+  public canDecideReview(): boolean {
+    return this.pendingReview !== null && this.isAvailable();
+  }
+
+  public acceptReview(): void {
+    this.agentService.acceptReview(this.agentInfo.id);
+  }
+
+  /** First click asks for confirmation; the second (on "Discard") rejects. */
+  public rejectReview(): void {
+    if (!this.confirmingReject) {
+      this.confirmingReject = true;
+      return;
+    }
+    this.confirmingReject = false;
+    this.agentService.rejectReview(this.agentInfo.id);
+  }
+
+  public cancelReject(): void {
+    this.confirmingReject = false;
+  }
+
+  /** Requesting changes is a normal message sent while the review is pending, so start one. */
+  public requestChanges(): void {
+    this.messageInput?.nativeElement.focus();
+  }
+
+  public inputPlaceholder(): string {
+    return this.pendingReview
+      ? "Describe what to change, or accept or reject the changes above..."
+      : "Ask me anything about your data science tasks...";
+  }
+
+  private diffReview(review: PendingReview): WorkflowDiff | null {
+    try {
+      return diffWorkflows(review.baseline, review.proposed);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Switch the canvas between the agent's version (decorated) and the workflow from before it. */
+  public toggleOriginal(): void {
+    this.reviewCanvasService.toggleOriginal();
+  }
+
+  /**
+   * Whether this agent edits the workflow open on the canvas. An agent bound to no workflow edits
+   * whatever is open while its tab is active.
+   */
+  private worksOnOpenWorkflow(): boolean {
+    const agentWorkflowId = this.agentInfo?.delegate?.workflowId;
+    if (!agentWorkflowId) {
+      return this.isActive;
+    }
+    return agentWorkflowId === this.workflowActionService.getWorkflowMetadata()?.wid;
+  }
+
+  /**
+   * Put this agent's pending review on the canvas (decorations and lock) whenever it concerns the
+   * open workflow, whichever tab is active: the edits are on the canvas either way, so leaving the tab
+   * or reloading must not unlock it. The active tab's review wins if two agents have one pending.
+   */
+  private syncReviewOnCanvas(): void {
+    const id = this.agentInfo.id;
+    const wantsCanvas =
+      this.pendingReview !== null &&
+      this.worksOnOpenWorkflow() &&
+      (this.isActive || !this.reviewCanvasService.isShowing() || this.reviewCanvasService.isShowing(id));
+    if (wantsCanvas && this.pendingReview) {
+      this.reviewCanvasService.show(this.pendingReview, this.reviewDiff, id);
+      this.showingReviewOnCanvas = true;
+    } else if (this.showingReviewOnCanvas) {
+      // Hide before unlocking: it puts the agent's version back if the original was on screen.
+      this.reviewCanvasService.hide(id);
+      this.showingReviewOnCanvas = false;
+    }
+    this.updateReviewLock();
+  }
+
+  /**
+   * Lock the canvas while this agent edits the open workflow in review mode, or has edits there
+   * awaiting review, so the user's edits and the agent's cannot interleave. Locking from the start of
+   * the run matters: the agent's next step reloads the canvas, which would silently drop an edit.
+   */
+  private updateReviewLock(): void {
+    if (!this.agentInfo || !this.worksOnOpenWorkflow()) {
+      this.reviewCanvasService.setLock(this.agentInfo?.id ?? "", null);
+      return;
+    }
+    const running = this.isGenerating() || this.isStopping();
+    const reason =
+      this.pendingReview !== null ? "review" : running && this.settingsEditApprovalMode === "review" ? "run" : null;
+    this.reviewCanvasService.setLock(this.agentInfo.id, reason);
   }
 
   public clearMessages(): void {
@@ -619,6 +798,26 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       .pipe(untilDestroyed(this))
       .subscribe({
         next: () => this.notificationService.success("Max steps saved"),
+        error: () => {}, // Error already handled by service
+      });
+  }
+
+  /**
+   * Save whether the agent's edits wait for the user's review.
+   */
+  public saveEditApprovalMode(reviewEdits: boolean): void {
+    const mode: EditApprovalMode = reviewEdits ? "review" : "auto";
+    this.agentService
+      .updateAgentSettings(this.agentInfo.id, { editApprovalMode: mode })
+      .pipe(untilDestroyed(this))
+      .subscribe({
+        next: settings => {
+          this.settingsEditApprovalMode = settings.editApprovalMode ?? mode;
+          this.updateReviewLock();
+          this.notificationService.success(
+            reviewEdits ? "Agent edits will wait for your review" : "Agent edits will apply immediately"
+          );
+        },
         error: () => {}, // Error already handled by service
       });
   }

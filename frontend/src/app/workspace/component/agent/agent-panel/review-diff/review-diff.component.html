@@ -1,0 +1,92 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+
+<div class="review-diff">
+  <div
+    *ngIf="isEmpty()"
+    class="diff-empty">
+    No changes to the workflow.
+  </div>
+
+  <div
+    *ngFor="let op of diff.added"
+    class="diff-row added">
+    <span class="diff-sign">+</span>
+    <span class="diff-name">{{ op.displayName }}</span>
+    <span
+      *ngIf="op.displayName !== op.operatorType"
+      class="diff-type"
+      >{{ op.operatorType }}</span
+    >
+  </div>
+
+  <ng-container *ngFor="let op of diff.modified">
+    <div class="diff-row modified">
+      <span class="diff-sign">~</span>
+      <span class="diff-name">{{ op.displayName }}</span>
+      <span
+        *ngIf="op.displayName !== op.operatorType"
+        class="diff-type"
+        >{{ op.operatorType }}</span
+      >
+    </div>
+    <div
+      *ngFor="let change of op.changes"
+      class="diff-change">
+      <span class="diff-path">{{ change.path }}</span>
+      <span class="diff-before">{{ preview(change, change.before) }}</span>
+      <span class="diff-arrow">→</span>
+      <span class="diff-after">{{ preview(change, change.after) }}</span>
+      <button
+        *ngIf="isLong(change)"
+        type="button"
+        class="diff-more"
+        (click)="toggle(change)">
+        {{ isExpanded(change) ? "show less" : "show more" }}
+      </button>
+    </div>
+  </ng-container>
+
+  <div
+    *ngFor="let op of diff.removed"
+    class="diff-row removed">
+    <span class="diff-sign">−</span>
+    <span class="diff-name">{{ op.displayName }}</span>
+    <span
+      *ngIf="op.displayName !== op.operatorType"
+      class="diff-type"
+      >{{ op.operatorType }}</span
+    >
+  </div>
+
+  <div
+    *ngFor="let link of diff.addedLinks"
+    class="diff-row link-added">
+    <span class="diff-sign">+</span>
+    <span class="diff-type">link</span>
+    {{ link.source }} → {{ link.target }}
+  </div>
+  <div
+    *ngFor="let link of diff.removedLinks"
+    class="diff-row link-removed">
+    <span class="diff-sign">−</span>
+    <span class="diff-type">link</span>
+    {{ link.source }} → {{ link.target }}
+  </div>
+</div>

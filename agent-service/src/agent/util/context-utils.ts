@@ -36,7 +36,8 @@ export function assembleContext(
   workflowState: WorkflowState,
   operatorExecutionResults: Map<string, string>,
   useRedact: boolean = false,
-  compilationResult?: WorkflowCompilationResponse | null
+  compilationResult?: WorkflowCompilationResponse | null,
+  rejectedMessageIds: ReadonlySet<string> = new Set()
 ): ModelMessage[] {
   const messageIds: string[] = [];
   const stepsByMessage = new Map<string, ReActStep[]>();
@@ -65,7 +66,7 @@ export function assembleContext(
         sections.push("# Completed Tasks");
       }
       sections.push("");
-      sections.push(serializeTask(steps, "completed"));
+      sections.push(serializeTask(steps, "completed", rejectedMessageIds.has(msgId)));
       completedCount++;
     } else {
       hasOngoing = true;
@@ -84,6 +85,11 @@ export function assembleContext(
     sections.push("");
     sections.push("# Current Dataflow");
     sections.push(dagSection);
+  } else if (rejectedMessageIds.size > 0) {
+    // A rejected task's note points here, so say the workflow is empty rather than omit the section.
+    sections.push("");
+    sections.push("# Current Dataflow");
+    sections.push("The workflow has no operators.");
   }
 
   const content = sections.join("\n");
@@ -101,7 +107,12 @@ export function assembleContext(
   return [{ role: "user", content }];
 }
 
-function serializeTask(steps: ReActStep[], status: "completed" | "ongoing"): string {
+/** Says, on a task whose edits the user rejected in review mode, that its workflow changes no longer exist. */
+const REJECTED_NOTE =
+  "### Outcome\n\nThe user reviewed this task's workflow edits and rejected them all: every operator and link " +
+  "change it made was undone. Rely on # Current Dataflow, not on this task's turns, for what exists now.";
+
+function serializeTask(steps: ReActStep[], status: "completed" | "ongoing", rejected = false): string {
   const lines: string[] = [];
   lines.push(`## Task (${status})`);
   lines.push("");
@@ -130,6 +141,10 @@ function serializeTask(steps: ReActStep[], status: "completed" | "ongoing"): str
       }
     }
     lines.push("");
+  }
+
+  if (rejected) {
+    lines.push(REJECTED_NOTE);
   }
 
   return lines.join("\n").trimEnd();

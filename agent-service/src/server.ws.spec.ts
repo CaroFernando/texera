@@ -63,6 +63,8 @@ async function createAgent(): Promise<string> {
 
 interface Collector {
   waitFor(predicate: (m: any) => boolean, timeoutMs?: number): Promise<any>;
+  /** Every frame received so far, in arrival order. */
+  frames(): any[];
 }
 
 // Attaches a message listener immediately (before `open`) so no frame — not even
@@ -86,6 +88,7 @@ function collect(ws: WebSocket): Collector {
     }
   });
   return {
+    frames: () => [...buffer],
     waitFor(predicate, timeoutMs = 2000) {
       const found = buffer.find(predicate);
       if (found) return Promise.resolve(found);
@@ -326,5 +329,257 @@ describe(`WS ${API}/agents/:id/react`, () => {
     await new Promise(resolve => setTimeout(resolve, 50));
 
     expect(ws.readyState).toBe(WebSocket.CLOSED);
+  });
+});
+
+// Review mode: the agent holds a run's edits as a pending review until a client accepts or
+// rejects it. Seeding goes through the agent's internals (as the prompt tests above stub
+// `sendMessage`), so these exercise the frames, not the review bookkeeping covered in
+// texera-agent.spec.ts.
+describe(`WS ${API}/agents/:id/react review mode`, () => {
+  const content = (...ids: string[]) => ({
+    operators: ids.map(id => ({
+      operatorID: id,
+      operatorType: "CSVFileScan",
+      operatorVersion: "1.0",
+      operatorProperties: {},
+      inputPorts: [],
+      outputPorts: [{ portID: "output-0" }],
+      showAdvanced: false,
+    })),
+    links: [],
+    operatorPositions: {},
+    commentBoxes: [],
+    settings: { dataTransferBatchSize: 400 },
+  });
+
+  /** Puts the agent in review mode with `op1` deleted and awaiting review. */
+  function seedPendingReview(agent: any): void {
+    agent.updateSettings({ editApprovalMode: "review" });
+    const baseline = content("op1");
+    const proposed = content();
+    agent.getWorkflowState().setWorkflowContent(structuredClone(proposed));
+    agent.reviewBaseline = baseline;
+    agent.reviewMessageIds = ["m1"];
+    agent.pendingReview = { baseline, proposed, messageIds: ["m1"] };
+  }
+
+  /** Replaces the run with one that ends having produced `after` (or nothing). */
+  function stubRun(agent: any, after: (agent: any) => void = () => {}): void {
+    agent.sendMessage = async function () {
+      after(agent);
+      return { response: "", messages: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, stopped: false };
+    };
+  }
+
+  async function connected(id: string) {
+    const conn = connect(id);
+    await waitOpen(conn.ws);
+    await conn.messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+    return conn;
+  }
+
+  const send = (ws: WebSocket, type: string) => ws.send(JSON.stringify({ type }));
+  const isReview = (m: any) => m.type === "WsServerReviewEvent";
+
+  test("the snapshot carries no review by default and the pending review once there is one", async () => {
+    const id = await createAgent();
+    const first = await connected(id);
+    const plain = first.messages.frames().find(m => m.type === "WsServerSnapshotEvent");
+    expect(plain.pendingReview).toBeNull();
+
+    seedPendingReview(_getAgentForTests(id));
+    const second = await connected(id);
+
+    const snapshot = second.messages.frames().find(m => m.type === "WsServerSnapshotEvent");
+    expect(snapshot.pendingReview.baseline.operators.map((o: any) => o.operatorID)).toEqual(["op1"]);
+    expect(snapshot.pendingReview.messageIds).toEqual(["m1"]);
+  });
+
+  test("the agent list says which agents have a review pending, so a reloaded page can reopen them", async () => {
+    const id = await createAgent();
+    const listed = async () => {
+      const res = await app.handle(new Request(`http://localhost${API}/agents`));
+      const body = (await res.json()) as { agents: { id: string; hasPendingReview: boolean }[] };
+      return body.agents.find(a => a.id === id)!.hasPendingReview;
+    };
+    expect(await listed()).toBe(false);
+
+    seedPendingReview(_getAgentForTests(id));
+
+    expect(await listed()).toBe(true);
+  });
+
+  test("a run in review mode ends with a review frame, sent before the resting status", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)!;
+    agent.updateSettings({ editApprovalMode: "review" });
+    stubRun(agent, seedPendingReview);
+    const { ws, messages } = await connected(id);
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "delete op1" }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
+
+    const frames = messages.frames();
+    const reviewAt = frames.findIndex(isReview);
+    const restAt = frames.findIndex(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
+    expect(reviewAt).toBeGreaterThan(-1);
+    expect(reviewAt).toBeLessThan(restAt);
+    expect(frames[reviewAt].pendingReview.proposed.operators).toEqual([]);
+  });
+
+  test("a run in review mode that changed nothing sends a null review", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)!;
+    agent.updateSettings({ editApprovalMode: "review" });
+    stubRun(agent);
+    const { ws, messages } = await connected(id);
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "just look" }));
+
+    const review = await messages.waitFor(isReview);
+    expect(review.pendingReview).toBeNull();
+  });
+
+  test("a run in auto mode sends no review frame", async () => {
+    const id = await createAgent();
+    stubRun(_getAgentForTests(id)!);
+    const { ws, messages } = await connected(id);
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "hello" }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
+
+    expect(messages.frames().some(isReview)).toBe(false);
+  });
+
+  test("accept clears the review for every connected client and keeps the edits", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)!;
+    seedPendingReview(agent);
+    const a = await connected(id);
+    const b = await connected(id);
+
+    send(a.ws, "WsClientAcceptReviewCommand");
+
+    for (const client of [a, b]) {
+      const review = await client.messages.waitFor(isReview);
+      expect(review.pendingReview).toBeNull();
+      expect(review.workflowContent).toBeUndefined();
+    }
+    expect(agent.getPendingReview()).toBeNull();
+    expect(agent.getWorkflowState().getAllOperators()).toEqual([]);
+  });
+
+  test("reject restores the baseline and sends it to every connected client", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)!;
+    seedPendingReview(agent);
+    const a = await connected(id);
+    const b = await connected(id);
+
+    send(b.ws, "WsClientRejectReviewCommand");
+
+    for (const client of [a, b]) {
+      const review = await client.messages.waitFor(isReview);
+      expect(review.pendingReview).toBeNull();
+      expect(review.workflowContent.operators.map((o: any) => o.operatorID)).toEqual(["op1"]);
+    }
+    expect(
+      agent
+        .getWorkflowState()
+        .getAllOperators()
+        .map(o => o.operatorID)
+    ).toEqual(["op1"]);
+  });
+
+  test.each(["WsClientAcceptReviewCommand", "WsClientRejectReviewCommand"])(
+    "%s with nothing pending yields an error frame and no review frame",
+    async type => {
+      const id = await createAgent();
+      const { ws, messages } = await connected(id);
+
+      send(ws, type);
+
+      const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+      expect(err.error).toBe("No pending review");
+      expect(messages.frames().some(isReview)).toBe(false);
+    }
+  );
+
+  test("a second accept after the review was resolved is an error for that client only", async () => {
+    const id = await createAgent();
+    seedPendingReview(_getAgentForTests(id));
+    const { ws, messages } = await connected(id);
+
+    send(ws, "WsClientAcceptReviewCommand");
+    await messages.waitFor(isReview);
+    send(ws, "WsClientAcceptReviewCommand");
+
+    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+    expect(err.error).toBe("No pending review");
+  });
+
+  test.each(["WsClientAcceptReviewCommand", "WsClientRejectReviewCommand"])(
+    "%s while a run is in flight is refused and leaves the review pending",
+    async type => {
+      const id = await createAgent();
+      const agent = _getAgentForTests(id)!;
+      seedPendingReview(agent);
+      // What sendMessage holds for the whole run.
+      (agent as any).abortController = new AbortController();
+      const { ws, messages } = await connected(id);
+
+      send(ws, type);
+
+      const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+      expect(err.error).toBe("Cannot resolve a review while the agent is running");
+      expect(agent.getPendingReview()).not.toBeNull();
+      expect(agent.getWorkflowState().getAllOperators()).toEqual([]);
+    }
+  );
+
+  test("switching the agent to auto over HTTP resolves the review for connected clients", async () => {
+    const id = await createAgent();
+    seedPendingReview(_getAgentForTests(id));
+    const { messages } = await connected(id);
+
+    await app.handle(
+      new Request(`http://localhost${API}/agents/${id}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ editApprovalMode: "auto" }),
+      })
+    );
+
+    const review = await messages.waitFor(isReview);
+    expect(review.pendingReview).toBeNull();
+  });
+
+  test("a settings change that keeps review mode sends no review frame", async () => {
+    const id = await createAgent();
+    seedPendingReview(_getAgentForTests(id));
+    const { messages } = await connected(id);
+
+    await app.handle(
+      new Request(`http://localhost${API}/agents/${id}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ maxSteps: 5 }),
+      })
+    );
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(messages.frames().some(isReview)).toBe(false);
+  });
+
+  test("clearing the history over HTTP resolves the review for connected clients", async () => {
+    const id = await createAgent();
+    seedPendingReview(_getAgentForTests(id));
+    const { messages } = await connected(id);
+
+    await app.handle(new Request(`http://localhost${API}/agents/${id}/clear`, { method: "POST" }));
+
+    const review = await messages.waitFor(isReview);
+    expect(review.pendingReview).toBeNull();
   });
 });

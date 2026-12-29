@@ -1,0 +1,59 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+
+<ng-container *ngIf="state$ | async as state">
+  <div
+    *ngIf="!state.review && state.agentEditing"
+    class="review-canvas-banner editing">
+    <span>🔒 The agent is editing this workflow. Canvas editing is paused until it finishes.</span>
+  </div>
+
+  <ng-container *ngIf="state.review">
+    <div
+      *ngIf="!state.viewingOriginal; else originalBanner"
+      class="review-canvas-banner reviewing">
+      <span>
+        🔒 Agent changes pending review. Canvas editing is paused until you accept or reject them in the agent panel.
+      </span>
+      <button
+        type="button"
+        (click)="showOriginal()">
+        Show original
+      </button>
+    </div>
+    <ng-template #originalBanner>
+      <div class="review-canvas-banner original">
+        <span>👁 Viewing the workflow before the agent's changes (read-only).</span>
+        <button
+          type="button"
+          (click)="showChanges()">
+          Back to changes
+        </button>
+      </div>
+    </ng-template>
+
+    <div
+      *ngIf="state.diff && !state.viewingOriginal"
+      class="review-canvas-legend">
+      <span><i class="swatch added"></i>added</span>
+      <span><i class="swatch modified"></i>modified (hover for details)</span>
+      <span><i class="swatch removed"></i>removed</span>
+    </div>
+  </ng-container>
+</ng-container>

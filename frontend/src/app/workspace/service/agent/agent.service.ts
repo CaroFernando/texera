@@ -37,7 +37,7 @@ import {
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { AppSettings } from "../../../common/app-setting";
-import { AgentState, ReActStep, ModelMessage } from "./agent-types";
+import { AgentState, EditApprovalMode, PendingReview, ReActStep, ModelMessage } from "./agent-types";
 import { Workflow, WorkflowContent } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
@@ -62,6 +62,8 @@ export interface AgentSettingsApi {
   maxSteps?: number;
   /** List of allowed operator types (empty = all operators allowed) */
   allowedOperatorTypes?: string[];
+  /** Whether edits are kept as made (`auto`) or held for the user's review (`review`) */
+  editApprovalMode?: EditApprovalMode;
 }
 
 /**
@@ -82,6 +84,8 @@ export interface AgentInfo {
   };
   /** Current agent settings */
   settings?: AgentSettingsApi;
+  /** Review mode: whether the agent's edits await the user's decision */
+  hasPendingReview?: boolean;
 }
 
 /**
@@ -127,6 +131,7 @@ interface ApiAgentInfo {
     workflowName?: string;
   };
   settings?: AgentSettingsApi;
+  hasPendingReview?: boolean;
 }
 
 interface ApiAgentListResponse {
@@ -174,6 +179,8 @@ interface AgentStateTracking {
   /** Current HEAD step ID in the version tree */
   headIdSubject: BehaviorSubject<string | null>;
   workflowSubject: BehaviorSubject<Workflow | null>;
+  /** Edits awaiting the user's decision (review mode), or null */
+  pendingReviewSubject: BehaviorSubject<PendingReview | null>;
   workflowId?: number;
   stopPolling$: Subject<void>;
   /** When true, workflow updates come from WS — polling is suppressed */
@@ -363,6 +370,7 @@ export class AgentService {
         }>({ viewedOperatorIds: [], addedOperatorIds: [], modifiedOperatorIds: [] }),
         headIdSubject: new BehaviorSubject<string | null>(null),
         workflowSubject: new BehaviorSubject<Workflow | null>(null),
+        pendingReviewSubject: new BehaviorSubject<PendingReview | null>(null),
         workflowId,
         stopPolling$: new Subject<void>(),
         wsWorkflowActive: false,
@@ -469,6 +477,10 @@ export class AgentService {
           };
           tracking.workflowSubject.next(workflow as Workflow);
         }
+        // A backend without review mode sends no field; leave the current value alone then.
+        if (message.pendingReview !== undefined) {
+          tracking.pendingReviewSubject.next(message.pendingReview);
+        }
         break;
 
       case "WsServerStepEvent":
@@ -514,6 +526,19 @@ export class AgentService {
         // State update
         if (message.state) {
           tracking.stateSubject.next(this.mapStateToAgentState(message.state));
+        }
+        break;
+
+      case "WsServerReviewEvent":
+        tracking.pendingReviewSubject.next(message.pendingReview ?? null);
+        // A reject carries the restored workflow; reload the canvas with it.
+        if (message.workflowContent) {
+          tracking.wsWorkflowActive = true;
+          const workflow = {
+            ...(tracking.workflowSubject.getValue() || {}),
+            content: message.workflowContent,
+          } as Workflow;
+          tracking.workflowSubject.next(workflow);
         }
         break;
 
@@ -762,6 +787,7 @@ export class AgentService {
               }
             : undefined,
           settings: a.settings,
+          hasPendingReview: a.hasPendingReview ?? false,
         }));
 
         // Build a set of backend agent IDs for quick lookup
@@ -948,6 +974,53 @@ export class AgentService {
   }
 
   /**
+   * Keep the edits of the agent's pending review (review mode).
+   */
+  public acceptReview(agentId: string): void {
+    this.sendReviewDecision(agentId, "WsClientAcceptReviewCommand");
+  }
+
+  /**
+   * Discard the edits of the agent's pending review and restore the workflow from before them.
+   * The restored workflow arrives back as a WsServerReviewEvent.
+   */
+  public rejectReview(agentId: string): void {
+    this.sendReviewDecision(agentId, "WsClientRejectReviewCommand");
+  }
+
+  private sendReviewDecision(
+    agentId: string,
+    type: "WsClientAcceptReviewCommand" | "WsClientRejectReviewCommand"
+  ): void {
+    const tracking = this.agentStateTracking.get(agentId);
+    if (!tracking?.websocket || tracking.websocket.readyState !== WebSocket.OPEN) {
+      this.notificationService.error("WebSocket connection not available");
+      return;
+    }
+    try {
+      tracking.websocket.send(JSON.stringify({ type }));
+    } catch (error) {
+      console.error("Failed to send review decision:", error);
+      this.notificationService.error("Failed to send review decision");
+    }
+  }
+
+  /**
+   * Edits awaiting the user's decision (review mode), or null when there are none.
+   */
+  public getPendingReviewObservable(agentId: string): Observable<PendingReview | null> {
+    const tracking = this.getOrCreateStateTracking(agentId);
+    return tracking.pendingReviewSubject.asObservable();
+  }
+
+  /**
+   * The current pending review of an agent, or null.
+   */
+  public getPendingReview(agentId: string): PendingReview | null {
+    return this.agentStateTracking.get(agentId)?.pendingReviewSubject.getValue() ?? null;
+  }
+
+  /**
    * Get the current state of an agent.
    */
   public getAgentState(agentId: string): Observable<AgentState> {
@@ -1052,6 +1125,16 @@ export class AgentService {
         });
       }
     }
+  }
+
+  /**
+   * Label a pending review's changes on the canvas, through the same "added" / "modified" labels a
+   * hovered step uses. Removed operators are no longer on the canvas, so they are not passed.
+   */
+  public showReviewHighlight(agentId: string, addedOperatorIds: string[], modifiedOperatorIds: string[]): void {
+    this.agentStateTracking
+      .get(agentId)
+      ?.hoveredMessageSubject.next({ viewedOperatorIds: [], addedOperatorIds, modifiedOperatorIds });
   }
 
   /**

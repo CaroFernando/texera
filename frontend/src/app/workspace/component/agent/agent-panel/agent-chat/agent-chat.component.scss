@@ -314,3 +314,76 @@
     }
   }
 }
+
+// Review mode: toolbar toggle and the card holding the agent's edits for the user's decision
+.review-mode-toggle {
+  margin-left: 8px;
+  font-size: 12px;
+  vertical-align: middle;
+}
+
+.review-card {
+  // The messages list is a flex column; without this the card is squeezed to its border.
+  flex-shrink: 0;
+  margin: 8px 0;
+  border: 1px solid #91d5ff;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(24, 144, 255, 0.15);
+  overflow: hidden;
+}
+
+.review-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px;
+  background: #e6f7ff;
+}
+
+.review-card-title {
+  font-weight: 600;
+
+  i {
+    margin-right: 6px;
+  }
+}
+
+.review-card-body {
+  padding: 6px 12px;
+}
+
+.review-card-note {
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.review-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid #f0f0f0;
+  background: #fafafa;
+}
+
+.review-request-changes {
+  margin-left: auto;
+}
+
+.review-card-confirm {
+  flex: 1;
+  font-size: 13px;
+}
+
+.review-toggle-original {
+  color: #1890ff;
+  border-color: #1890ff;
+
+  &.viewing-original {
+    background: #e6f7ff;
+  }
+}

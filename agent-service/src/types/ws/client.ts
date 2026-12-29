@@ -41,5 +41,19 @@ export class WsClientStopCommand {
   readonly type = "WsClientStopCommand";
 }
 
+/**
+ * Review mode: keep the edits of the agent's pending review. Carries no payload, since an agent has at
+ * most one pending review.
+ */
+export class WsClientAcceptReviewCommand {
+  readonly type = "WsClientAcceptReviewCommand";
+}
+
+/** Review mode: discard the edits of the agent's pending review and restore the workflow before them. */
+export class WsClientRejectReviewCommand {
+  readonly type = "WsClientRejectReviewCommand";
+}
+
 /** Discriminated union of every client -> server frame. */
-export type WsClientCommand = WsClientPromptCommand | WsClientStopCommand;
+export type WsClientCommand =
+  WsClientPromptCommand | WsClientStopCommand | WsClientAcceptReviewCommand | WsClientRejectReviewCommand;

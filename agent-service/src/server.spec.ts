@@ -249,6 +249,28 @@ describe(`PATCH ${API}/agents/:id/settings`, () => {
     expect(reread.maxSteps).toBe(7);
     expect(reread.toolTimeoutSeconds).toBe(30);
   });
+
+  test("editApprovalMode defaults to auto and round-trips through PATCH and GET", async () => {
+    const created = await readJson<{ id: string; settings: { editApprovalMode: string } }>(await createAgent());
+    expect(created.settings.editApprovalMode).toBe("auto");
+
+    const res = await patchJson(`${API}/agents/${created.id}/settings`, { editApprovalMode: "review" });
+    expect(res.status).toBe(200);
+    expect((await readJson<{ editApprovalMode: string }>(res)).editApprovalMode).toBe("review");
+
+    const reread = await readJson<{ editApprovalMode: string }>(await getJson(`${API}/agents/${created.id}/settings`));
+    expect(reread.editApprovalMode).toBe("review");
+  });
+
+  test.each(["manual", "Review", "", 1])("rejects an unknown editApprovalMode: %p", async bad => {
+    const created = await readJson<{ id: string }>(await createAgent());
+
+    const res = await patchJson(`${API}/agents/${created.id}/settings`, { editApprovalMode: bad });
+
+    expect(res.status).toBe(400);
+    const reread = await readJson<{ editApprovalMode: string }>(await getJson(`${API}/agents/${created.id}/settings`));
+    expect(reread.editApprovalMode).toBe("auto");
+  });
 });
 
 describe("agent creation edge cases", () => {
@@ -265,6 +287,18 @@ describe("agent creation edge cases", () => {
     const body = await readJson<{ settings: { maxSteps: number; toolTimeoutSeconds: number } }>(res);
     expect(body.settings.maxSteps).toBe(9);
     expect(body.settings.toolTimeoutSeconds).toBe(12);
+  });
+
+  test("applies an initial editApprovalMode supplied at creation time", async () => {
+    const res = await createAgent({ settings: { editApprovalMode: "review" } });
+    expect(res.status).toBe(200);
+    const body = await readJson<{ settings: { editApprovalMode: string } }>(res);
+    expect(body.settings.editApprovalMode).toBe("review");
+  });
+
+  test("rejects an unknown initial editApprovalMode", async () => {
+    const res = await createAgent({ settings: { editApprovalMode: "sometimes" } });
+    expect(res.status).toBe(400);
   });
 
   test("creates the agent even when the workflow load fails (non-fatal)", async () => {

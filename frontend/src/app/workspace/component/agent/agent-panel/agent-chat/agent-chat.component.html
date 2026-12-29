@@ -46,6 +46,15 @@
             nzType="info-circle"
             nzTheme="outline"></i>
         </button>
+        <label
+          nz-checkbox
+          class="review-mode-toggle"
+          [ngModel]="settingsEditApprovalMode === 'review'"
+          (ngModelChange)="saveEditApprovalMode($event)"
+          nz-tooltip
+          nzTooltipTitle="When on, the agent's edits wait for you to accept, reject, or request changes"
+          >Review edits</label
+        >
       </div>
 
       <!-- Export ReAct steps button -->
@@ -179,14 +188,123 @@
             <span style="margin-left: 8px">Stopping...</span>
           </div>
         </div>
+
+        <!-- Review card (review mode): the agent's edits, awaiting the user's decision -->
+        <div
+          *ngIf="pendingReview"
+          class="review-card"
+          (mouseenter)="setHoveredMessage(null)">
+          <div class="review-card-header">
+            <span class="review-card-title">
+              <i
+                nz-icon
+                nzType="audit"
+                nzTheme="outline"></i>
+              Review agent changes
+            </span>
+            <span
+              *ngIf="reviewDiff"
+              class="review-card-summary">
+              <nz-tag nzColor="success">{{ reviewDiff.added.length }} added</nz-tag>
+              <nz-tag nzColor="warning">{{ reviewDiff.modified.length }} modified</nz-tag>
+              <nz-tag nzColor="error">{{ reviewDiff.removed.length }} removed</nz-tag>
+            </span>
+          </div>
+
+          <div class="review-card-body">
+            <texera-review-diff
+              *ngIf="reviewDiff; else undiffable"
+              [diff]="reviewDiff"></texera-review-diff>
+            <ng-template #undiffable>
+              <span class="review-card-note">
+                The changes could not be summarized. The steps above show what the agent did.
+              </span>
+            </ng-template>
+            <div
+              *ngIf="isGenerating()"
+              class="review-card-note">
+              Revising the changes...
+            </div>
+          </div>
+
+          <div class="review-card-actions">
+            <ng-container *ngIf="!confirmingReject; else confirmReject">
+              <button
+                nz-button
+                nzType="primary"
+                nzSize="small"
+                [disabled]="!canDecideReview()"
+                (click)="acceptReview()">
+                <i
+                  nz-icon
+                  nzType="check"></i>
+                Accept all
+              </button>
+              <button
+                nz-button
+                nzDanger
+                nzSize="small"
+                [disabled]="!canDecideReview()"
+                (click)="rejectReview()">
+                <i
+                  nz-icon
+                  nzType="close"></i>
+                Reject all
+              </button>
+              <button
+                nz-button
+                nzSize="small"
+                class="review-request-changes"
+                [disabled]="!canDecideReview()"
+                (click)="requestChanges()">
+                <i
+                  nz-icon
+                  nzType="edit"></i>
+                Request changes
+              </button>
+              <button
+                *ngIf="isActive"
+                nz-button
+                nzSize="small"
+                class="review-toggle-original"
+                [class.viewing-original]="viewingOriginal"
+                [disabled]="!canDecideReview()"
+                (click)="toggleOriginal()">
+                <i
+                  nz-icon
+                  [nzType]="viewingOriginal ? 'rollback' : 'eye'"></i>
+                {{ viewingOriginal ? "Back to changes" : "Show original" }}
+              </button>
+            </ng-container>
+            <ng-template #confirmReject>
+              <span class="review-card-confirm">Discard these changes and restore the workflow?</span>
+              <button
+                nz-button
+                nzType="primary"
+                nzDanger
+                nzSize="small"
+                [disabled]="!canDecideReview()"
+                (click)="rejectReview()">
+                Discard
+              </button>
+              <button
+                nz-button
+                nzSize="small"
+                (click)="cancelReject()">
+                Cancel
+              </button>
+            </ng-template>
+          </div>
+        </div>
       </div>
 
       <!-- Input Area -->
       <div class="input-area">
         <textarea
+          #messageInput
           nz-input
           [(ngModel)]="currentMessage"
-          placeholder="Ask me anything about your data science tasks..."
+          [placeholder]="inputPlaceholder()"
           [nzAutosize]="{ minRows: 1, maxRows: 4 }"
           (keydown.enter)="onEnterPress($any($event))"
           [disabled]="!canSendMessage()"></textarea>

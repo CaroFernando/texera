@@ -133,6 +133,34 @@ describe("assembleContext", () => {
     expect(content).toContain("- executeOperator (failed)");
     expect(content).toContain("- deleteOperator (succeeded)");
   });
+
+  test("marks a task whose edits the user rejected as undone, and only that task", () => {
+    const steps = [
+      step("m1", "user", 0, "first", true),
+      step("m1", "agent", 1, "added op1", true),
+      step("m2", "user", 0, "second", true),
+      step("m2", "agent", 1, "added op2", true),
+    ];
+    const workflowState = new WorkflowState();
+    workflowState.addOperator(makeOperator("op1"));
+
+    const content = contentOf(assembleContext(steps, workflowState, new Map(), false, null, new Set(["m2"])));
+
+    const [first, second] = content.split("## Task (completed)").slice(1);
+    expect(first).not.toContain("rejected");
+    expect(second).toContain("### Outcome");
+    expect(second).toContain("rejected them all");
+  });
+
+  test("says the workflow is empty after a rejection instead of omitting the dataflow", () => {
+    const steps = [step("m1", "user", 0, "build it", true), step("m1", "agent", 1, "added op1", true)];
+
+    const rejected = contentOf(assembleContext(steps, new WorkflowState(), new Map(), false, null, new Set(["m1"])));
+    const plain = contentOf(assembleContext(steps, new WorkflowState(), new Map()));
+
+    expect(rejected).toContain("# Current Dataflow\nThe workflow has no operators.");
+    expect(plain).not.toContain("# Current Dataflow");
+  });
 });
 
 describe("assembleContext — dataflow serialization", () => {

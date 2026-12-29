@@ -28,14 +28,17 @@ import { BehaviorSubject, Observable, Subject, of, throwError } from "rxjs";
 import { AgentChatComponent } from "./agent-chat.component";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { AgentInfo, AgentService, AgentSettingsApi } from "../../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentState, PendingReview, ReActStep } from "../../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../../common/service/workflow-persist/workflow-persist.service";
 import { Workflow } from "../../../../../common/type/workflow";
 import { commonTestProviders } from "../../../../../common/testing/test-utils";
+import { ReviewCanvasService, ReviewCanvasState } from "../../../../service/agent/review-canvas.service";
 
 const AGENT_ID = "agent-1";
+/** The workflow open on the canvas in these tests. */
+const OPEN_WID = 7;
 
 /**
  * Subject-backed double of AgentService. The component's ngOnInit subscribes to
@@ -48,8 +51,15 @@ class MockAgentService {
   public stepsSubject = new BehaviorSubject<ReActStep[]>([]);
   public headIdSubject = new BehaviorSubject<string | null>(null);
   public workflowSubject = new BehaviorSubject<Workflow | null>(null);
+  public pendingReviewSubject = new BehaviorSubject<PendingReview | null>(null);
 
   public ensureWorkflowPolling = vi.fn();
+  public getPendingReviewObservable = vi.fn(
+    (): Observable<PendingReview | null> => this.pendingReviewSubject.asObservable()
+  );
+  public acceptReview = vi.fn();
+  public rejectReview = vi.fn();
+  public showReviewHighlight = vi.fn();
   public getAgentState = vi.fn((): Observable<AgentState> => of(this.stateSubject.getValue()));
   public getAgentStateObservable = vi.fn((): Observable<AgentState> => this.stateSubject.asObservable());
   public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => this.stepsSubject.asObservable());
@@ -106,6 +116,26 @@ describe("AgentChatComponent", () => {
   let component: AgentChatComponent;
   let agentService: MockAgentService;
   let reloadWorkflow: ReturnType<typeof vi.fn>;
+  let modificationLock: {
+    enabled: boolean;
+    disableWorkflowModification: ReturnType<typeof vi.fn>;
+    enableWorkflowModification: ReturnType<typeof vi.fn>;
+    checkWorkflowModificationEnabled: ReturnType<typeof vi.fn>;
+  };
+  let reviewCanvas: {
+    state$: BehaviorSubject<ReviewCanvasState>;
+    show: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
+    isShowing: ReturnType<typeof vi.fn>;
+    setLock: ReturnType<typeof vi.fn>;
+    redecorate: ReturnType<typeof vi.fn>;
+    showChanges: ReturnType<typeof vi.fn>;
+    toggleOriginal: ReturnType<typeof vi.fn>;
+  };
+  /** Owner of the review on the canvas (null: none), and the lock holders, as the canvas service tracks them. */
+  let shownOwner: string | null;
+  let lockHolders: Map<string, string>;
+  const lockReason = (holder = AGENT_ID): string | null => lockHolders.get(holder) ?? null;
   let notification: Record<"success" | "error" | "warning" | "info", ReturnType<typeof vi.fn>>;
   let persist: { setWorkflowPersistFlag: ReturnType<typeof vi.fn> };
   let createObjectURL: ReturnType<typeof vi.fn>;
@@ -127,7 +157,37 @@ describe("AgentChatComponent", () => {
 
     agentService = new MockAgentService();
     reloadWorkflow = vi.fn();
+    // Stateful like the real lock: enabling a read-only workflow is up to the caller to avoid.
+    modificationLock = {
+      enabled: true,
+      disableWorkflowModification: vi.fn(() => (modificationLock.enabled = false)),
+      enableWorkflowModification: vi.fn(() => (modificationLock.enabled = true)),
+      checkWorkflowModificationEnabled: vi.fn(() => modificationLock.enabled),
+    };
     notification = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
+    shownOwner = null;
+    lockHolders = new Map();
+    reviewCanvas = {
+      state$: new BehaviorSubject<ReviewCanvasState>({
+        review: null,
+        diff: null,
+        viewingOriginal: false,
+        agentEditing: false,
+      }),
+      show: vi.fn((_review: unknown, _diff: unknown, owner = "") => (shownOwner = owner)),
+      hide: vi.fn((owner?: string) => {
+        if (owner === undefined || shownOwner === null || owner === shownOwner) {
+          shownOwner = null;
+        }
+      }),
+      isShowing: vi.fn((owner?: string) => shownOwner !== null && (owner === undefined || owner === shownOwner)),
+      setLock: vi.fn((holder: string, reason: string | null) =>
+        reason ? lockHolders.set(holder, reason) : lockHolders.delete(holder)
+      ),
+      redecorate: vi.fn(),
+      showChanges: vi.fn(),
+      toggleOriginal: vi.fn(),
+    };
     persist = { setWorkflowPersistFlag: vi.fn() };
 
     await TestBed.configureTestingModule({
@@ -139,9 +199,18 @@ describe("AgentChatComponent", () => {
         // so the real service is required to render the system-info modal.
         NzModalService,
         { provide: AgentService, useValue: agentService },
-        { provide: WorkflowActionService, useValue: { reloadWorkflow } },
+        {
+          provide: WorkflowActionService,
+          useValue: {
+            reloadWorkflow,
+            ...modificationLock,
+            getWorkflowMetadata: () => ({ wid: OPEN_WID }),
+            workflowMetaDataChanged: () => new Subject(),
+          },
+        },
         { provide: NotificationService, useValue: notification },
         { provide: WorkflowPersistService, useValue: persist },
+        { provide: ReviewCanvasService, useValue: reviewCanvas },
         ...commonTestProviders,
       ],
     }).compileComponents();
@@ -1036,6 +1105,473 @@ describe("AgentChatComponent", () => {
         fixture.detectChanges();
 
         expect(component.isSystemInfoModalVisible).toBe(false);
+      });
+    });
+  });
+
+  describe("review mode", () => {
+    const op = (id: string, type: string, props: Record<string, unknown> = {}) => ({
+      operatorID: id,
+      operatorType: type,
+      operatorVersion: "1",
+      operatorProperties: props,
+      inputPorts: [],
+      outputPorts: [],
+      showAdvanced: false,
+    });
+    const wf = (...operators: ReturnType<typeof op>[]) =>
+      ({ operators, links: [], operatorPositions: {}, commentBoxes: [], settings: {} }) as any;
+
+    /** op1 renamed its file, op2 deleted, op3 added. */
+    const review: PendingReview = {
+      baseline: wf(op("op1", "CSVFileScan", { fileName: "a.csv" }), op("op2", "Filter")),
+      proposed: wf(op("op1", "CSVFileScan", { fileName: "b.csv" }), op("op3", "Aggregate")),
+      messageIds: ["m1"],
+    };
+
+    const card = (): HTMLElement | null => fixture.nativeElement.querySelector(".review-card");
+    const cardButton = (label: string): HTMLButtonElement =>
+      Array.from(card()!.querySelectorAll("button")).find(b => b.textContent!.includes(label)) as HTMLButtonElement;
+
+    function openReview(r: PendingReview = review): void {
+      agentService.pendingReviewSubject.next(r);
+      fixture.detectChanges();
+    }
+
+    it("shows no review card while nothing awaits a decision", () => {
+      createComponent();
+      expect(card()).toBeNull();
+      expect(component.pendingReview).toBeNull();
+    });
+
+    it("shows the card with a count per kind of change once a review arrives", () => {
+      createComponent();
+
+      openReview();
+
+      expect(card()).toBeTruthy();
+      expect(card()!.textContent).toContain("Review agent changes");
+      expect(card()!.textContent).toContain("1 added");
+      expect(card()!.textContent).toContain("1 modified");
+      expect(card()!.textContent).toContain("1 removed");
+    });
+
+    it("labels the review's added and modified operators on the canvas", () => {
+      createComponent();
+
+      openReview();
+
+      expect(agentService.showReviewHighlight).toHaveBeenLastCalledWith(AGENT_ID, ["op3"], ["op1"]);
+    });
+
+    it("rests the canvas labels on the review, not the latest step, when the pointer leaves a message", () => {
+      createComponent();
+      agentService.stepsSubject.next([makeStep({ stepId: 0 }), makeStep({ stepId: 1 })]);
+      openReview();
+      component.setHoveredMessage(0);
+      agentService.showReviewHighlight.mockClear();
+
+      component.setHoveredMessage(null);
+
+      expect(agentService.showReviewHighlight).toHaveBeenCalledWith(AGENT_ID, ["op3"], ["op1"]);
+      expect(component.hoveredMessageIndex).toBeNull();
+    });
+
+    it("hands the canvas labels back to the latest step once the review is resolved", () => {
+      createComponent();
+      const steps = [makeStep({ stepId: 0 }), makeStep({ stepId: 1 })];
+      agentService.stepsSubject.next(steps);
+      openReview();
+
+      agentService.pendingReviewSubject.next(null);
+      fixture.detectChanges();
+
+      expect(agentService.setHoveredMessage).toHaveBeenLastCalledWith(AGENT_ID, steps[1]);
+      expect(card()).toBeNull();
+    });
+
+    it("Accept all keeps the edits through the service", () => {
+      createComponent();
+      openReview();
+
+      cardButton("Accept all").click();
+
+      expect(agentService.acceptReview).toHaveBeenCalledWith(AGENT_ID);
+      expect(agentService.rejectReview).not.toHaveBeenCalled();
+    });
+
+    it("Reject all asks for confirmation before discarding", () => {
+      createComponent();
+      openReview();
+
+      cardButton("Reject all").click();
+      fixture.detectChanges();
+
+      expect(agentService.rejectReview).not.toHaveBeenCalled();
+      expect(card()!.textContent).toContain("Discard these changes");
+
+      cardButton("Discard").click();
+      fixture.detectChanges();
+
+      expect(agentService.rejectReview).toHaveBeenCalledWith(AGENT_ID);
+      expect(card()!.textContent).not.toContain("Discard these changes");
+    });
+
+    it("cancelling the confirmation keeps the review and sends nothing", () => {
+      createComponent();
+      openReview();
+      cardButton("Reject all").click();
+      fixture.detectChanges();
+
+      cardButton("Cancel").click();
+      fixture.detectChanges();
+
+      expect(agentService.rejectReview).not.toHaveBeenCalled();
+      expect(cardButton("Reject all")).toBeTruthy();
+    });
+
+    it("a new review clears a confirmation left open on the previous one", () => {
+      createComponent();
+      openReview();
+      component.rejectReview();
+      expect(component.confirmingReject).toBe(true);
+
+      openReview({ ...review, messageIds: ["m1", "m2"] });
+
+      expect(component.confirmingReject).toBe(false);
+    });
+
+    it("Request changes moves focus to the chat input and changes its prompt", () => {
+      createComponent();
+      openReview();
+      const textarea = fixture.nativeElement.querySelector("textarea") as HTMLTextAreaElement;
+
+      cardButton("Request changes").click();
+      fixture.detectChanges();
+
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.placeholder).toContain("Describe what to change");
+      expect(agentService.acceptReview).not.toHaveBeenCalled();
+      expect(agentService.rejectReview).not.toHaveBeenCalled();
+    });
+
+    it("disables the decision buttons and says so while the agent revises", () => {
+      createComponent();
+      openReview();
+
+      agentService.stateSubject.next(AgentState.GENERATING);
+      fixture.detectChanges();
+
+      expect(cardButton("Accept all").disabled).toBe(true);
+      expect(cardButton("Reject all").disabled).toBe(true);
+      expect(cardButton("Request changes").disabled).toBe(true);
+      expect(card()!.textContent).toContain("Revising");
+      expect(component.canDecideReview()).toBe(false);
+    });
+
+    it("falls back to a plain notice when the review content cannot be diffed", () => {
+      createComponent();
+
+      openReview({ baseline: null as any, proposed: wf(), messageIds: ["m1"] });
+
+      expect(component.reviewDiff).toBeNull();
+      expect(card()!.textContent).toContain("could not be summarized");
+      expect(agentService.showReviewHighlight).toHaveBeenLastCalledWith(AGENT_ID, [], []);
+      expect(cardButton("Accept all")).toBeTruthy();
+    });
+
+    describe("review on the canvas", () => {
+      it("puts the active tab's review on the canvas and takes it off once resolved", () => {
+        createComponent(makeAgentInfo(), true);
+
+        openReview();
+        expect(reviewCanvas.show).toHaveBeenLastCalledWith(review, component.reviewDiff, AGENT_ID);
+
+        agentService.pendingReviewSubject.next(null);
+        expect(reviewCanvas.hide).toHaveBeenCalledTimes(1);
+        expect(reviewCanvas.hide).toHaveBeenLastCalledWith(AGENT_ID);
+      });
+
+      it("keeps the review of the open workflow's agent on the canvas from a background tab", () => {
+        // Reloading the page or opening "+ Agent" leaves the agent's tab in the background; its edits
+        // are still on the canvas, so the review must stay there too.
+        createComponent(makeAgentInfo({ delegate: { workflowId: OPEN_WID } } as Partial<AgentInfo>), false);
+        openReview();
+        expect(reviewCanvas.show).toHaveBeenCalledTimes(1);
+
+        fixture.componentRef.setInput("isActive", true);
+        fixture.detectChanges();
+        fixture.componentRef.setInput("isActive", false);
+        fixture.detectChanges();
+
+        expect(reviewCanvas.hide).not.toHaveBeenCalled();
+        expect(shownOwner).toBe(AGENT_ID);
+      });
+
+      it("leaves the canvas alone for an agent on another workflow", () => {
+        createComponent(makeAgentInfo({ delegate: { workflowId: OPEN_WID + 1 } } as Partial<AgentInfo>), true);
+        openReview();
+
+        expect(reviewCanvas.show).not.toHaveBeenCalled();
+      });
+
+      it("leaves the canvas alone from a background tab for an agent bound to no workflow", () => {
+        createComponent(makeAgentInfo(), false);
+        openReview();
+        expect(reviewCanvas.show).not.toHaveBeenCalled();
+
+        fixture.componentRef.setInput("isActive", true);
+        fixture.detectChanges();
+        expect(reviewCanvas.show).toHaveBeenCalledTimes(1);
+
+        fixture.componentRef.setInput("isActive", false);
+        fixture.detectChanges();
+        expect(reviewCanvas.hide).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not take over the canvas from another agent's review while in the background", () => {
+        shownOwner = "agent-2";
+        createComponent(makeAgentInfo({ delegate: { workflowId: OPEN_WID } } as Partial<AgentInfo>), false);
+        openReview();
+
+        expect(reviewCanvas.show).not.toHaveBeenCalled();
+        expect(shownOwner).toBe("agent-2");
+      });
+
+      it("never hides a review it did not show", () => {
+        createComponent(makeAgentInfo(), true);
+
+        agentService.pendingReviewSubject.next(null);
+        fixture.destroy();
+
+        expect(reviewCanvas.hide).not.toHaveBeenCalled();
+      });
+
+      it("takes its review off the canvas when destroyed", () => {
+        createComponent(makeAgentInfo(), true);
+        openReview();
+
+        fixture.destroy();
+
+        expect(reviewCanvas.hide).toHaveBeenCalledTimes(1);
+      });
+
+      it("re-applies the decorations after the agent's workflow is reloaded", () => {
+        createComponent(makeAgentInfo(), true);
+        openReview();
+
+        agentService.workflowSubject.next({ content: review.proposed } as Workflow);
+
+        expect(reloadWorkflow).toHaveBeenCalled();
+        expect(reviewCanvas.showChanges).toHaveBeenCalled();
+        expect(reviewCanvas.redecorate).toHaveBeenCalledTimes(1);
+        // The original view is left before the reload, so the newer version is what stays on screen.
+        expect(reviewCanvas.showChanges.mock.invocationCallOrder[0]).toBeLessThan(
+          reloadWorkflow.mock.invocationCallOrder[0]
+        );
+      });
+
+      it("does not touch the canvas review on reloads when none is shown", () => {
+        createComponent(makeAgentInfo(), true);
+
+        agentService.workflowSubject.next({ content: review.proposed } as Workflow);
+
+        expect(reviewCanvas.showChanges).not.toHaveBeenCalled();
+        expect(reviewCanvas.redecorate).not.toHaveBeenCalled();
+      });
+
+      it("returns to the agent's version before a change request is sent", () => {
+        createComponent(makeAgentInfo(), true);
+        openReview();
+        component.currentMessage = "use a pie chart";
+
+        component.sendMessage();
+
+        expect(reviewCanvas.showChanges).toHaveBeenCalled();
+        expect(reviewCanvas.showChanges.mock.invocationCallOrder[0]).toBeLessThan(
+          agentService.sendMessage.mock.invocationCallOrder[0]
+        );
+      });
+
+      it("offers Show original on the active tab and switches its label while the original is shown", () => {
+        createComponent(makeAgentInfo(), true);
+        openReview();
+
+        cardButton("Show original").click();
+        expect(reviewCanvas.toggleOriginal).toHaveBeenCalledTimes(1);
+
+        reviewCanvas.state$.next({ review, diff: component.reviewDiff, viewingOriginal: true, agentEditing: false });
+        fixture.detectChanges();
+
+        expect(component.viewingOriginal).toBe(true);
+        expect(cardButton("Back to changes")).toBeTruthy();
+      });
+
+      it("ignores the original view of a review that is not this chat's", () => {
+        createComponent(makeAgentInfo(), true);
+        openReview();
+
+        reviewCanvas.state$.next({ review: { ...review }, diff: null, viewingOriginal: true, agentEditing: false });
+
+        expect(component.viewingOriginal).toBe(false);
+      });
+
+      it("does not offer Show original from a background tab", () => {
+        createComponent(makeAgentInfo(), false);
+        openReview();
+
+        expect(cardButton("Show original")).toBeUndefined();
+      });
+    });
+
+    describe("canvas lock", () => {
+      const boundAgent = (): AgentInfo =>
+        makeAgentInfo({
+          delegate: { workflowId: OPEN_WID },
+          settings: { editApprovalMode: "review" },
+        } as Partial<AgentInfo>);
+
+      it("locks the canvas while a review is pending on the active tab, and unlocks on resolve", () => {
+        createComponent(makeAgentInfo(), true);
+
+        openReview();
+        expect(lockReason()).toBe("review");
+
+        agentService.pendingReviewSubject.next(null);
+        expect(lockReason()).toBeNull();
+      });
+
+      it("keeps the lock while the open workflow's agent tab is in the background", () => {
+        createComponent(boundAgent(), false);
+        openReview();
+        expect(lockReason()).toBe("review");
+
+        fixture.componentRef.setInput("isActive", true);
+        fixture.detectChanges();
+        fixture.componentRef.setInput("isActive", false);
+        fixture.detectChanges();
+
+        expect(lockReason()).toBe("review");
+      });
+
+      it("never locks for an agent on another workflow", () => {
+        createComponent(makeAgentInfo({ delegate: { workflowId: OPEN_WID + 1 } } as Partial<AgentInfo>), true);
+        openReview();
+
+        expect(lockReason()).toBeNull();
+      });
+
+      it("does not lock from a background tab for an agent bound to no workflow", () => {
+        createComponent(makeAgentInfo(), false);
+        openReview();
+        expect(lockReason()).toBeNull();
+
+        fixture.componentRef.setInput("isActive", true);
+        fixture.detectChanges();
+        expect(lockReason()).toBe("review");
+      });
+
+      it("locks from the start of a review-mode run, so the agent's next step cannot drop a user edit", () => {
+        createComponent(boundAgent(), false);
+
+        agentService.stateSubject.next(AgentState.GENERATING);
+        expect(lockReason()).toBe("run");
+
+        agentService.stateSubject.next(AgentState.STOPPING);
+        expect(lockReason()).toBe("run");
+      });
+
+      it("releases a run's lock when the run ends with nothing to review", () => {
+        createComponent(boundAgent(), true);
+        agentService.stateSubject.next(AgentState.GENERATING);
+
+        agentService.stateSubject.next(AgentState.AVAILABLE);
+
+        expect(lockReason()).toBeNull();
+      });
+
+      it("hands a run's lock straight to the review it produced", () => {
+        createComponent(boundAgent(), true);
+        agentService.stateSubject.next(AgentState.GENERATING);
+        reviewCanvas.setLock.mockClear();
+
+        // The review event arrives before the run-end status.
+        openReview();
+        expect(lockReason()).toBe("review");
+        agentService.stateSubject.next(AgentState.AVAILABLE);
+
+        expect(lockReason()).toBe("review");
+        expect(reviewCanvas.setLock).not.toHaveBeenCalledWith(AGENT_ID, null);
+      });
+
+      it("does not lock during a run in auto mode", () => {
+        createComponent(makeAgentInfo({ delegate: { workflowId: OPEN_WID } } as Partial<AgentInfo>), true);
+
+        agentService.stateSubject.next(AgentState.GENERATING);
+
+        expect(lockReason()).toBeNull();
+      });
+
+      it("releases the lock when the chat is destroyed mid-review or mid-run", () => {
+        createComponent(boundAgent(), true);
+        agentService.stateSubject.next(AgentState.GENERATING);
+        openReview();
+
+        fixture.destroy();
+
+        expect(lockReason()).toBeNull();
+      });
+    });
+
+    describe("settings", () => {
+      it("reads the mode from the server settings, defaulting to auto", () => {
+        createComponent();
+        agentService.getAgentSettings.mockReturnValue(of({}));
+        component.showSystemInfo();
+        expect(component.settingsEditApprovalMode).toBe("auto");
+
+        agentService.getAgentSettings.mockReturnValue(of({ editApprovalMode: "review" }));
+        component.showSystemInfo();
+        expect(component.settingsEditApprovalMode).toBe("review");
+      });
+
+      it("starts from the mode the agent was created with", () => {
+        createComponent(makeAgentInfo({ settings: { editApprovalMode: "review" } }));
+        expect(component.settingsEditApprovalMode).toBe("review");
+      });
+
+      it.each([
+        [true, "review", "Agent edits will wait for your review"],
+        [false, "auto", "Agent edits will apply immediately"],
+      ] as const)("turning review %s saves { editApprovalMode: %s }", (on, mode, toast) => {
+        createComponent();
+
+        component.saveEditApprovalMode(on);
+
+        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { editApprovalMode: mode });
+        expect(component.settingsEditApprovalMode).toBe(mode);
+        expect(notification.success).toHaveBeenCalledWith(toast);
+      });
+
+      it("keeps the previous mode when saving fails (the service already notified)", () => {
+        createComponent();
+        agentService.updateAgentSettings.mockReturnValue(throwError(() => new Error("nope")));
+
+        component.saveEditApprovalMode(true);
+
+        expect(component.settingsEditApprovalMode).toBe("auto");
+        expect(notification.success).not.toHaveBeenCalled();
+      });
+
+      it("toggles review mode from the toolbar checkbox", () => {
+        createComponent();
+        const toggle = fixture.debugElement.query(By.css(".chat-toolbar .review-mode-toggle"));
+        expect(toggle.nativeElement.textContent).toContain("Review edits");
+
+        toggle.triggerEventHandler("ngModelChange", true);
+
+        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { editApprovalMode: "review" });
+        expect(component.settingsEditApprovalMode).toBe("review");
       });
     });
   });

@@ -66,8 +66,35 @@ export enum OperatorResultSerializationMode {
   TSV = "tsv",
 }
 
+/**
+ * How the agent's workflow edits reach the user.
+ * - `auto`: edits apply and persist as the agent makes them.
+ * - `review`: edits still apply, but when a run ends with the workflow changed, the change is held
+ *   as a pending review until the user accepts it (keep) or rejects it (restore the baseline).
+ */
+export type EditApprovalMode = "auto" | "review";
+
+export const EDIT_APPROVAL_MODES: readonly EditApprovalMode[] = ["auto", "review"];
+
+export function isEditApprovalMode(value: unknown): value is EditApprovalMode {
+  return typeof value === "string" && (EDIT_APPROVAL_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * The change awaiting the user's decision in review mode. `baseline` is the workflow before the
+ * first run of the review; it stays fixed across follow-up runs ("request changes"), so the
+ * review always covers everything since the user last accepted or rejected.
+ */
+export interface PendingReview {
+  baseline: WorkflowContent;
+  proposed: WorkflowContent;
+  /** The runs (user message ids) whose edits this review covers, oldest first. */
+  messageIds: string[];
+}
+
 export interface AgentSettings {
   systemPrompt: string;
+  editApprovalMode: EditApprovalMode;
   disabledTools: Set<string>;
   maxOperatorResultCharLimit: number;
   maxOperatorResultCellCharLimit: number;
@@ -79,6 +106,7 @@ export interface AgentSettings {
 }
 
 export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
+  editApprovalMode: "auto",
   disabledTools: new Set(),
   maxOperatorResultCharLimit: 2000,
   maxOperatorResultCellCharLimit: 2000,
@@ -137,6 +165,7 @@ export interface AgentSettingsApi {
   disabledTools?: string[];
   maxSteps?: number;
   allowedOperatorTypes?: string[];
+  editApprovalMode?: EditApprovalMode;
 }
 
 export interface AgentInfo {
@@ -147,6 +176,8 @@ export interface AgentInfo {
   createdAt: Date;
   delegate?: AgentDelegateConfig;
   settings?: AgentSettingsApi;
+  /** Review mode: whether edits await the user's decision. Lets a page reopen that agent's tab on load. */
+  hasPendingReview: boolean;
 }
 
 export interface CreateAgentRequest {
@@ -166,4 +197,5 @@ export interface UpdateAgentSettingsRequest {
   disabledTools?: string[];
   maxSteps?: number;
   allowedOperatorTypes?: string[];
+  editApprovalMode?: EditApprovalMode;
 }

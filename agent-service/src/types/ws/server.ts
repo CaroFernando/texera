@@ -22,11 +22,13 @@
 // equals its class name, so `new WsServerStatusEvent(...)` sets the wire tag
 // for you. `WsServerEvent` is their discriminated union.
 
-import type { AgentState, ReActStep } from "../agent";
+import type { AgentState, PendingReview, ReActStep } from "../agent";
+import type { WorkflowContent } from "../workflow";
 
 /**
  * Full state pushed once when a client connects: the agent's current lifecycle
- * state, the complete step list, and the HEAD pointer. Operator results are not
+ * state, the complete step list, the HEAD pointer, and the pending review (null
+ * outside review mode or when nothing awaits a decision). Operator results are not
  * included — they are pulled on demand via `GET /agents/:id/operator-results`.
  */
 export class WsServerSnapshotEvent {
@@ -34,7 +36,8 @@ export class WsServerSnapshotEvent {
   constructor(
     readonly state: AgentState,
     readonly steps: ReActStep[],
-    readonly headId: string
+    readonly headId: string,
+    readonly pendingReview: PendingReview | null = null
   ) {}
 }
 
@@ -59,5 +62,20 @@ export class WsServerErrorEvent {
   constructor(readonly error: string) {}
 }
 
+/**
+ * Review mode: the agent's pending review changed. Sent when a run ends in review
+ * mode (null when the run left the workflow unchanged) and whenever a review is
+ * resolved. On reject, `workflowContent` is the restored workflow, so clients can
+ * reload the canvas.
+ */
+export class WsServerReviewEvent {
+  readonly type = "WsServerReviewEvent";
+  constructor(
+    readonly pendingReview: PendingReview | null,
+    readonly workflowContent?: WorkflowContent
+  ) {}
+}
+
 /** Discriminated union of every server -> client frame. */
-export type WsServerEvent = WsServerSnapshotEvent | WsServerStepEvent | WsServerStatusEvent | WsServerErrorEvent;
+export type WsServerEvent =
+  WsServerSnapshotEvent | WsServerStepEvent | WsServerStatusEvent | WsServerErrorEvent | WsServerReviewEvent;

@@ -18,9 +18,30 @@
  */
 
 import type { ModelMessage } from "ai";
+import type { WorkflowContent } from "../../../common/type/workflow";
 
 // Re-export ModelMessage for use in other modules
 export type { ModelMessage };
+
+/**
+ * How an agent's workflow edits reach the user.
+ * - `auto`: edits apply and are kept as the agent makes them.
+ * - `review`: edits apply, but when a run ends with the workflow changed the user decides whether
+ *   to keep them (accept) or restore the workflow from before them (reject).
+ */
+export type EditApprovalMode = "auto" | "review";
+
+/**
+ * Edits awaiting the user's decision in review mode. `baseline` is the workflow before the first
+ * run of the review and stays fixed across follow-up runs, so the review covers everything since
+ * the user last decided.
+ */
+export interface PendingReview {
+  baseline: WorkflowContent;
+  proposed: WorkflowContent;
+  /** The runs (user message ids) whose edits this review covers, oldest first. */
+  messageIds: string[];
+}
 
 /**
  * Operator access information for a tool call.

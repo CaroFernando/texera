@@ -820,6 +820,331 @@ describe("sendMessage", () => {
 });
 
 /**
+ * Review mode: the agent edits as usual, and when a run ends with the workflow changed, the change
+ * waits as a pending review until the user accepts or rejects it. Mutations here go through
+ * deleteOperator on a seeded source operator, which needs no operator metadata; the only network
+ * call is the per-step compile, stubbed by `allowCompile`.
+ */
+describe("review mode", () => {
+  /** Each scripted entry is one model call: an operator id deletes it, a string answers. */
+  function scriptedModel(script: Array<{ del: string } | { text: string } | { throw: string }>) {
+    let n = 0;
+    return new MockLanguageModelV4({
+      doGenerate: async () => {
+        const entry = script[n++];
+        if (!entry) throw new Error("script exhausted");
+        if ("throw" in entry) throw new Error(entry.throw);
+        if ("del" in entry)
+          return {
+            content: [
+              {
+                type: "tool-call",
+                toolCallId: "c" + n,
+                toolName: "deleteOperator",
+                input: JSON.stringify({ operatorId: entry.del }),
+              },
+            ],
+            finishReason: finish("tool-calls"),
+            usage: usage(1, 1),
+            warnings: [],
+          } as any;
+        return {
+          content: [{ type: "text", text: entry.text }],
+          finishReason: finish("stop"),
+          usage: usage(1, 1),
+          warnings: [],
+        } as any;
+      },
+    });
+  }
+
+  function allowCompile() {
+    fetchSpy.mockImplementation((async (u: any) => {
+      urls.push(String(u));
+      return { ok: true, json: async () => ({ operatorOutputSchemas: {}, operatorErrors: {} }) } as any;
+    }) as any);
+  }
+
+  const opIds = (agent: TexeraAgent) =>
+    agent
+      .getWorkflowState()
+      .getAllOperators()
+      .map((o: any) => o.operatorID);
+
+  function reviewAgent(model: any, ...seed: string[]): TexeraAgent {
+    const agent = makeAgentWith(model);
+    for (const id of seed) agent.getWorkflowState().addOperator(srcOp(id) as any);
+    agent.updateSettings({ editApprovalMode: "review" });
+    allowCompile();
+    return agent;
+  }
+
+  test("is off by default: a mutating run applies with no review", async () => {
+    const agent = makeAgentWith(scriptedModel([{ del: "op1" }, { text: "done" }]));
+    agent.getWorkflowState().addOperator(srcOp("op1") as any);
+    allowCompile();
+
+    expect(agent.getSettings().editApprovalMode).toBe("auto");
+    await agent.sendMessage("delete it");
+
+    expect(opIds(agent)).toEqual([]);
+    expect(agent.getPendingReview()).toBeNull();
+  });
+
+  test("a mutating run ends with a pending review from the pre-run workflow to the current one", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1", "op2");
+
+    await agent.sendMessage("delete op1");
+
+    const review = agent.getPendingReview()!;
+    expect(review).not.toBeNull();
+    expect(review.baseline.operators.map(o => o.operatorID)).toEqual(["op1", "op2"]);
+    expect(review.proposed.operators.map(o => o.operatorID)).toEqual(["op2"]);
+    expect(review.messageIds).toEqual([agent.getAllSteps()[0].messageId]);
+    // The edit itself is applied, so the canvas shows what is being reviewed.
+    expect(opIds(agent)).toEqual(["op2"]);
+  });
+
+  test("a run that changes nothing leaves no review", async () => {
+    const agent = reviewAgent(scriptedModel([{ text: "just looking" }]), "op1");
+
+    await agent.sendMessage("what is here?");
+
+    expect(agent.getPendingReview()).toBeNull();
+  });
+
+  test("a failed tool call that changes nothing leaves no review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "ghost" }, { text: "could not" }]), "op1");
+
+    await agent.sendMessage("delete ghost");
+
+    expect(agent.getPendingReview()).toBeNull();
+  });
+
+  test("a follow-up run keeps the original baseline, so the review is cumulative", async () => {
+    const agent = reviewAgent(
+      scriptedModel([{ del: "op1" }, { text: "a" }, { del: "op2" }, { text: "b" }]),
+      "op1",
+      "op2",
+      "op3"
+    );
+
+    await agent.sendMessage("delete op1");
+    await agent.sendMessage("also delete op2");
+
+    const review = agent.getPendingReview()!;
+    expect(review.baseline.operators.map(o => o.operatorID)).toEqual(["op1", "op2", "op3"]);
+    expect(review.proposed.operators.map(o => o.operatorID)).toEqual(["op3"]);
+    const messageIds = [...new Set(agent.getAllSteps().map(s => s.messageId))];
+    expect(review.messageIds).toEqual(messageIds);
+    expect(review.messageIds.length).toBe(2);
+  });
+
+  test("a run that is stopped after an edit still ends in review", async () => {
+    let agent!: TexeraAgent;
+    let n = 0;
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        n++;
+        agent.stop();
+        return {
+          content: [
+            { type: "tool-call", toolCallId: "c" + n, toolName: "deleteOperator", input: '{"operatorId":"op1"}' },
+          ],
+          finishReason: finish("tool-calls"),
+          usage: usage(1, 1),
+          warnings: [],
+        } as any;
+      },
+    });
+    agent = reviewAgent(model, "op1");
+
+    const res = await agent.sendMessage("delete");
+
+    expect(res.stopped).toBe(true);
+    expect(agent.getPendingReview()?.proposed.operators).toEqual([]);
+  });
+
+  test("a run that errors after an edit still ends in review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { throw: "provider down" }]), "op1");
+
+    const res = await agent.sendMessage("delete");
+
+    expect(res.error).toBe("provider down");
+    expect(agent.getPendingReview()?.baseline.operators.map(o => o.operatorID)).toEqual(["op1"]);
+  });
+
+  test("the baseline is a deep copy, untouched by later in-place edits", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1", "op2");
+    await agent.sendMessage("delete op1");
+
+    // Mutate the live operator object the workflow still holds.
+    (agent.getWorkflowState().getOperator("op2") as any).operatorProperties.injected = true;
+
+    const baselineOp2 = agent.getPendingReview()!.baseline.operators.find(o => o.operatorID === "op2")!;
+    expect(baselineOp2.operatorProperties).toEqual({});
+  });
+
+  test("getPendingReview hands out a copy that callers cannot use to corrupt the review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1");
+    await agent.sendMessage("delete");
+
+    agent.getPendingReview()!.baseline.operators.length = 0;
+
+    expect(agent.getPendingReview()!.baseline.operators.length).toBe(1);
+  });
+
+  test("accept keeps the edits and clears the review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1", "op2");
+    await agent.sendMessage("delete op1");
+
+    expect(agent.acceptPendingReview()).toBe(true);
+
+    expect(agent.getPendingReview()).toBeNull();
+    expect(opIds(agent)).toEqual(["op2"]);
+  });
+
+  test("accept and reject with nothing pending are no-ops that report false", async () => {
+    const agent = reviewAgent(scriptedModel([]), "op1");
+
+    expect(agent.acceptPendingReview()).toBe(false);
+    expect(await agent.rejectPendingReview()).toBe(false);
+    expect(opIds(agent)).toEqual(["op1"]);
+  });
+
+  test("reject restores the baseline, persists it, and clears the review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1", "op2");
+    await agent.sendMessage("delete op1");
+    const persist = spyOn(agent as any, "persistNow").mockResolvedValue(undefined);
+
+    expect(await agent.rejectPendingReview()).toBe(true);
+
+    expect(opIds(agent)).toEqual(["op1", "op2"]);
+    expect(agent.getPendingReview()).toBeNull();
+    // setWorkflowContent emits no change event, so the debounced auto-persist never sees a reject.
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  test("after a reject, the next run starts a fresh review from the restored workflow", async () => {
+    const agent = reviewAgent(
+      scriptedModel([{ del: "op1" }, { text: "a" }, { del: "op2" }, { text: "b" }]),
+      "op1",
+      "op2"
+    );
+    await agent.sendMessage("delete op1");
+    spyOn(agent as any, "persistNow").mockResolvedValue(undefined);
+    await agent.rejectPendingReview();
+
+    await agent.sendMessage("delete op2 instead");
+
+    const review = agent.getPendingReview()!;
+    expect(review.baseline.operators.map(o => o.operatorID)).toEqual(["op1", "op2"]);
+    expect(review.proposed.operators.map(o => o.operatorID)).toEqual(["op1"]);
+    expect(review.messageIds.length).toBe(1);
+  });
+
+  test("after a reject, the next run is told the rejected task's edits were undone", async () => {
+    const model = scriptedModel([{ del: "op1" }, { text: "a" }, { text: "b" }]);
+    const agent = reviewAgent(model, "op1");
+    await agent.sendMessage("delete op1");
+    spyOn(agent as any, "persistNow").mockResolvedValue(undefined);
+    await agent.rejectPendingReview();
+
+    await agent.sendMessage("what is in the workflow?");
+
+    const prompt = JSON.stringify(model.doGenerateCalls[model.doGenerateCalls.length - 1].prompt);
+    expect(prompt).toContain("rejected them all");
+  });
+
+  test("an accepted task is not marked as undone in later runs", async () => {
+    const model = scriptedModel([{ del: "op1" }, { text: "a" }, { text: "b" }]);
+    const agent = reviewAgent(model, "op1", "op2");
+    await agent.sendMessage("delete op1");
+    agent.acceptPendingReview();
+
+    await agent.sendMessage("what is in the workflow?");
+
+    const prompt = JSON.stringify(model.doGenerateCalls[model.doGenerateCalls.length - 1].prompt);
+    expect(prompt).not.toContain("rejected them all");
+  });
+
+  test("accept and reject are refused while a run is in flight", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    let n = 0;
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        n++;
+        if (n === 3) await gate;
+        if (n === 1 || n === 3)
+          return {
+            content: [
+              {
+                type: "tool-call",
+                toolCallId: "c" + n,
+                toolName: "deleteOperator",
+                input: JSON.stringify({ operatorId: n === 1 ? "op1" : "op2" }),
+              },
+            ],
+            finishReason: finish("tool-calls"),
+            usage: usage(1, 1),
+            warnings: [],
+          } as any;
+        return {
+          content: [{ type: "text", text: "x" }],
+          finishReason: finish("stop"),
+          usage: usage(1, 1),
+          warnings: [],
+        } as any;
+      },
+    });
+    const agent = reviewAgent(model, "op1", "op2");
+    await agent.sendMessage("first");
+    const persist = spyOn(agent as any, "persistNow").mockResolvedValue(undefined);
+
+    const second = agent.sendMessage("second");
+    await new Promise(r => setTimeout(r, 5));
+    expect(agent.getState()).toBe(AgentState.GENERATING);
+    expect(agent.acceptPendingReview()).toBe(false);
+    expect(await agent.rejectPendingReview()).toBe(false);
+    expect(persist).not.toHaveBeenCalled();
+    release();
+    await second;
+
+    expect(agent.getPendingReview()?.baseline.operators.map(o => o.operatorID)).toEqual(["op1", "op2"]);
+  });
+
+  test("switching back to auto accepts a pending review", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1");
+    await agent.sendMessage("delete");
+
+    agent.updateSettings({ editApprovalMode: "auto" });
+
+    expect(agent.getPendingReview()).toBeNull();
+    expect(opIds(agent)).toEqual([]);
+  });
+
+  test("clearing the history drops a pending review and keeps the workflow on screen", async () => {
+    const agent = reviewAgent(scriptedModel([{ del: "op1" }, { text: "done" }]), "op1");
+    await agent.sendMessage("delete");
+
+    agent.clearHistory();
+
+    expect(agent.getPendingReview()).toBeNull();
+    expect(opIds(agent)).toEqual([]);
+  });
+
+  test.each(["", "Review", "manual", null, 42])("an unknown mode is ignored: %p", bad => {
+    const agent = makeAgentWith(scriptedModel([]));
+    agent.updateSettings({ editApprovalMode: "review" });
+
+    agent.updateSettings({ editApprovalMode: bad as any });
+
+    expect(agent.getSettings().editApprovalMode).toBe("review");
+  });
+});
+
+/**
  * With a delegate config the agent talks to the backend, so these drive it through `fetch`.
  *
  * One trap. Setting a delegate config makes the first turn refresh from the backend, and that
